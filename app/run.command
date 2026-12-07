@@ -26,11 +26,11 @@ if [ ! -x "$VENV/bin/python" ]; then
   "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
   # proxy_tools (needed by pywebview) is source-only on PyPI, so it goes in
   # before --only-binary is applied to everything else - same as the build.
-  "$VENV/bin/python" -m pip install proxy_tools >/dev/null
+  "$VENV/bin/python" -m pip install "proxy_tools>=0.1,<1" >/dev/null
   "$VENV/bin/python" -m pip install --only-binary :all: -r requirements.txt || { rm -rf "$VENV"; read -r; exit 1; }
   # The native window needs pyobjc; without it the app opens in the browser.
   "$VENV/bin/python" -m pip install --only-binary :all: \
-      pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-WebKit \
+      "pyobjc-core>=10,<14" "pyobjc-framework-Cocoa>=10,<14" "pyobjc-framework-WebKit>=10,<14" \
       || echo "pyobjc did not install - the app will open in your browser instead."
 fi
 exec "$VENV/bin/python" app.py

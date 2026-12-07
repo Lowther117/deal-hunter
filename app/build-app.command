@@ -157,7 +157,7 @@ fi
 # rejects every pywebview version and the build stops. It needs no
 # compiler, so it goes in first on its own.
 say "Components to bake in"
-"$PY" -m pip install proxy_tools \
+"$PY" -m pip install "proxy_tools>=0.1,<1" \
     || fail "could not install proxy_tools (needed by pywebview)"
 "$PY" -m pip install --only-binary :all: -r requirements.txt \
     || fail "could not install the app's requirements"
@@ -165,7 +165,7 @@ say "Components to bake in"
 # pywebview draws its window with WKWebView, reached through pyobjc. Without
 # these the app still runs - it just opens in the browser instead.
 "$PY" -m pip install --only-binary :all: \
-        pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-WebKit \
+        "pyobjc-core>=10,<14" "pyobjc-framework-Cocoa>=10,<14" "pyobjc-framework-WebKit>=10,<14" \
     || echo "   WARNING: pyobjc did not install - the app will fall back to the browser."
 
 if "$PY" -c 'import webview, objc, WebKit' >/dev/null 2>&1; then
