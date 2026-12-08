@@ -493,7 +493,8 @@ CONFIG_LOCK = core.CONFIG_LOCK     # shared with core.load_config()'s own writes
 
 SITE_KEYS = ("ebay", "ebay_refurbished", "ebay_auctions", "cex",
              "backmarket", "musicmagpie", "cashconverters", "reboxed", "hoxtonmacs", "ur",
-             "stockmustgo", "custom_stores", "hukd", "reddit_hws")
+             "stockmustgo", "theioutlet", "cashgenerator", "harrisoncameras",
+             "custom_stores", "hukd", "reddit_hws")
 
 NUMERIC_WATCH_FIELDS = {
     "max_price": (1, 100000),

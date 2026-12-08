@@ -1,27 +1,36 @@
-# eBay Deal Hunter — desktop app
+# Deal Hunter — desktop app
 
 > **Where things are.** The files you double-click are here at the top. The program itself is in the `app` folder, and anything built lands in `app/dist`. Commands and file names mentioned below are run from, or found in, the `app` folder.
 
-Finds **working** items on eBay UK priced well under what they normally go for, and
-shows them in a proper app window on your Mac and your Windows PC.
+Finds **working** items priced well under what they normally go for, on eBay UK and a
+dozen UK shops that sell used and refurbished stock, and shows them in a proper app
+window on your Mac and your Windows PC.
+
+It was called eBay Deal Hunter until version 2.8. It stopped being only about eBay a
+while ago, so the name has caught up. Nothing is lost in the change: see
+[Where things live](#where-things-live).
 
 - **UK only, always** — no import duty, VAT handling or customs fees, ever
 - **Condition-aware** — broken, parts-only, iCloud-locked and "case only" listings
   never reach you
 - Scores every find against the **market average** — the average asking price of
-  comparable live listings pooled from eBay, CeX, Back Market, musicMagpie and Cash
-  Converters — and shows the **low and high** of that sample on every row
+  comparable live listings pooled from eBay, CeX, Cash Converters, Cash Generator and
+  the refurbishers — and shows the **low and high** of that sample on every row
 - **68 watches across 17 categories** — tech, games, home, garden, sport, music, watches,
   collectables and the car — each switchable on or off from the app
-- **Eleven searchable sources**: eBay Buy It Now, eBay Refurbished, eBay auctions
-  ending soon, CeX, Back Market, musicMagpie, Cash Converters, Reboxed, Hoxton Macs,
-  UR and Stock Must Go — the shops all tested, graded stock — plus **any other
-  Shopify shop** you add by its web address
-- **Two deal feeds** on their own tab: HotUKDeals and r/hardwareswapuk, matched
-  against your watches
+- **Twelve searchable sources that work today**: eBay Buy It Now, eBay Refurbished,
+  eBay auctions ending soon, CeX, Cash Converters, Cash Generator, Reboxed, Hoxton
+  Macs, UR, Stock Must Go, The iOutlet and Harrison Cameras (used) — plus **any other
+  Shopify or WooCommerce shop** you add by its web address. Back Market and
+  musicMagpie are still in the app but switched off: both now turn the app away
+  (see [section 6](#6-other-sites))
+- **Two deal feeds** on their own tab: HotUKDeals, which now includes its Amazon
+  Resale feed, and r/hardwareswapuk, matched against your watches
 - **Ten one-click links** per watch: Vinted, Gumtree, Facebook Marketplace and Amazon
-  Warehouse, which can't be searched, plus the same search on eBay, CeX, Back Market,
+  Resale, which can't be searched, plus the same search on eBay, CeX, Back Market,
   musicMagpie and Cash Converters
+- **No Amazon search**, and there won't be one: Amazon's product API is only for
+  affiliates with steady sales. The honest details are in section 6
 - The engine is pure Python standard library — no database server, no cloud, nothing
   leaves your machine except the searches themselves
 
@@ -164,7 +173,7 @@ nothing is guessed there. Brand and CPU match whole words in the title or CeX's 
 brand and CPU fields. The market price is narrowed the same way, so a 16GB watch is
 compared against 16GB machines. Each deal row shows the specs it was read as having.
 **Search other sites…** opens the same hunt on Back Market, CeX, musicMagpie, Amazon
-Warehouse, Cash Converters, Vinted, Gumtree or Facebook Marketplace.
+Resale, Cash Converters, Vinted, Gumtree or Facebook Marketplace.
 
 **Settings** — API keys, which sites to search, scan interval, condition strictness,
 seller quality floor, where saved files go (**Save to** — your Downloads folder unless
@@ -186,7 +195,7 @@ hover that range for how many listings it came from and which sources.
 1. **Sample.** The watch's *market baseline query* (the ordinary name for the thing,
    editable on the Watches tab) is searched on every source ticked under
    **Settings → Market price**: eBay Buy It Now (when API keys are saved), CeX,
-   Back Market, musicMagpie and Cash Converters. The bargain cap is ignored, because
+   Cash Converters, Cash Generator and the refurbishers. The bargain cap is ignored, because
    the going rate sits well above what is being hunted: the window is £1 up to twenty
    times the cap on eBay and four times the cap in the shops. CeX is sampled on its
    sell price for every matching box, in stock or not.
@@ -350,13 +359,19 @@ the table beside eBay's, judged and scored identically.
   browser. The search proxy is what the site itself talks to for results, and it
   answered a plain request without a referrer, which is why it is worth another go.
 
-- **Back Market** — on by default (2.5). Its site searches an Algolia index through
-  a proxy on its own domain, and the proxy answers a plain request with no key at
-  all. Fair / Good / Excellent grades, 12-month minimum warranty, 30-day returns.
-  Treated like eBay Refurbished for the discount bar.
-- **musicMagpie** — on by default (2.5). Its store's search service
-  (`search.musicmagpie.co.uk`) returns JSON with every product's condition grades
-  and prices; the cheapest grade in stock is shown. 12-month warranty, free delivery.
+- **Back Market** — **off by default since 2.8, because it has stopped working.** Its
+  site searches an Algolia index through a proxy on its own domain. That proxy
+  answered a plain request with no key when this was added in 2.5; it now replies
+  `bot-need-challenge` (HTTP 403) to anything that isn't a browser that has passed
+  its check. The code is still there and Test will say if it starts answering again.
+- **musicMagpie** — **off by default since 2.8, for the same reason.** Its store's
+  search service (`search.musicmagpie.co.uk`) now sits behind a Cloudflare "Just a
+  moment" page.
+
+  Getting past either check means pretending to be a browser, which is the thing
+  this app doesn't do. If you upgraded from an older version your two switches are
+  still on; the scan skips a source that refuses, so nothing breaks, but you may as
+  well turn them off under Settings (both lists: sources and market price).
 - **Cash Converters** — on by default (2.5). Its own listing API, newest first.
   Postage is added to the total; collection-only stock is dropped unless the store is
   in `local_towns` (config.json — empty by default, so add the towns you can get
@@ -372,7 +387,25 @@ the table beside eBay's, judged and scored identically.
   of the same model collapse to the cheapest one in stock; different capacities stay
   as separate rows. Each has its own switch and Test button, and each is also a
   market price source.
-- **Your stores** — any other Shopify shop. Add it to `config.json`:
+- **The iOutlet** — on by default (2.8). Refurbished phones, iPads, Macs and Apple
+  Watches, graded, 12-month warranty. It runs on WooCommerce, whose Store API
+  (`/wp-json/wc/store/v1/products`) is public by design, so the catalogue is read
+  the same way as the Shopify shops: about 750 products, 100 a page. It lists every
+  colour and grade as its own product; the app folds those into one row per model
+  and shows the cheapest.
+- **Cash Generator** — on by default (2.8). The other high-street pawn chain, and
+  the biggest single addition: about 12,000 one-off items across its branches, on
+  Shopify. Each item carries the branch's grade (A to D; the faulty-and-spares grade
+  F is left out) and whether the branch will post it. Collection-only stock is
+  dropped unless the branch is in `local_towns`, as with Cash Converters. Postage is
+  worked out at checkout and is **not** in the total shown. The first scan after
+  starting reads all 48 pages, which takes under a minute; after that it is kept for
+  `shop_cache_hours`.
+- **Harrison Cameras — used** — on by default (2.8). A camera shop on Shopify; only
+  its used stock is read (about 1,300 cameras, lenses and accessories), so it only
+  ever matches the camera watches. MPB and Wex, the obvious ones, both refuse
+  anything that isn't a browser.
+- **Your stores** — any other Shopify or WooCommerce shop. Add it to `config.json`:
 
   ```json
   "shopify_stores": [
@@ -381,8 +414,12 @@ the table beside eBay's, judged and scored identically.
   ```
 
   and it is searched the same way under the **Your stores** switch; Test says
-  whether the address answers. To check a shop is on Shopify, open
-  `https://its-address/products.json` in a browser — a page of JSON means yes. Only
+  whether the address answers. (The setting is still called `shopify_stores` so
+  older config files keep working; the app tries Shopify first, then WooCommerce.)
+  To check a shop yourself, open `https://its-address/products.json` in a browser
+  for Shopify, or `https://its-address/wp-json/wc/store/v1/products` for
+  WooCommerce — a page of JSON means yes. Plenty of WooCommerce shops lock that
+  address, and those can't be added. Only
   add shops you would actually buy from: their stock is treated as tested, so the
   condition wording is not second-guessed.
 
@@ -395,15 +432,37 @@ the table beside eBay's, judged and scored identically.
 against every enabled watch (the watch's query, whole-word, any OR-alternative; then
 the watch's own excludes and spec filters). They appear on the **Feeds** tab.
 
-- **HotUKDeals** — on by default. The site's `rss/new` and `rss/hot` feeds; add tag
-  feeds (`hukd_tags: ["laptop"]` in config.json) for more depth. Price and merchant
-  come from each item's summary; deals with no price in it are skipped.
-- **r/hardwareswapuk** — off by default. Reddit's public listing of the subreddit;
-  the `[H]` part of a post title is what's for sale and the price is read from the
-  body. Posts with no price are skipped. This one could not be verified from the
-  machine that built it — press Test; if Reddit is refusing, it stays off.
+- **HotUKDeals** — on by default. The site's `rss/new` and `rss/hot` feeds, and from
+  2.8 its **Amazon Resale** tag feed (`rss/tag/amazon-warehouse`): returned and
+  open-box Amazon stock that somebody has spotted and posted, about thirty items
+  covering the last two or three weeks. Add other tag feeds
+  (`hukd_tags: ["laptop"]` in config.json) for more depth. Price and merchant come
+  from each item's summary; deals with no price in it are skipped.
+- **r/hardwareswapuk** — off by default, and at the last check (December 2026)
+  Reddit refused it with a 403. Press Test; if Reddit is refusing, leave it off.
 
-**Quick links** — Back Market, CeX, Vinted, musicMagpie, Amazon Warehouse, Cash
+### Amazon
+
+Asked for most, and the answer is no. What was checked in December 2026:
+
+- **The official API.** Amazon's Product Advertising API was retired in spring 2026
+  in favour of the Creators API. Both are for Amazon Associates only, and the
+  Creators API needs ten qualifying sales through your affiliate links in the last
+  thirty days, every thirty days, or access is paused. A personal deal finder never
+  has those sales. This is the only route Amazon allows, and it is closed.
+- **Reading the search pages.** They do load from a home connection without a
+  login. It still isn't going in: Amazon's conditions of use forbid robots and data
+  gathering in so many words, a page of results is about 1.4 MB of markup that
+  changes without notice, and a scan of every watch is the sort of traffic that gets
+  an address shown CAPTCHAs.
+- **Price trackers.** Keepa has a proper API and charges about €49 a month for it.
+  CamelCamelCamel's feeds are behind a Cloudflare check.
+
+So there are two things the app does instead, both of which work: the **Amazon
+Resale** quick link opens your search in Amazon's returned-and-open-box section, and
+the HotUKDeals feed above carries the Amazon deals other people have found.
+
+**Quick links** — Back Market, CeX, Vinted, musicMagpie, Amazon Resale, Cash
 Converters, eBay Buy It Now, eBay auctions ending, Gumtree and Facebook Marketplace.
 The app builds the equivalent search URL,
 with your price cap applied where the site supports it, and opens it in your
@@ -418,9 +477,17 @@ vinted.co.uk was refused — so a Python client would be blocked within days, an
 **Facebook Marketplace** shows nothing without a signed-in account. Both are the
 "link that always works" case.
 
-**Gumtree** is Cloudflare-fronted and refuses anything that isn't a browser, so it
-stays a link. **Freegle** has an open API for free items near a postcode — a
+**Gumtree** serves its search as a web page and nothing else: no feed, no data
+behind it that a program can ask for. Picking listings out of page markup is the
+scraping described above, and its sellers are private with no buyer protection, so
+it stays a link. **Freegle** has an open API for free items near a postcode — a
 different kind of thing, not built yet.
+
+Also tried for 2.8 and turned away as not-a-browser, so not added: MPB, Wex, Currys,
+Argos, Very, Scan, OnBuy, Shpock, Depop, Richer Sounds and CCL. A handful of small
+refurbishers did answer (Tier1 Online, Student Computers, Loop Mobile, Handtec,
+Clove) but had almost nothing that matched a watch; any of them can go under
+**Your stores** if you buy from them.
 
 If another site turns out to have something usable, adding it means one function in
 `dealhunter/sources.py` that returns records in the standard shape and one line in
@@ -445,7 +512,7 @@ macOS, scan every 30 minutes in the background:
 
 ```bash
 crontab -e
-*/30 * * * * cd ~/Projects/ebay-deal-hunter/app && /usr/bin/python3 app.py --scan
+*/30 * * * * cd ~/GitHub/deal-hunter/app && /usr/bin/python3 app.py --scan
 ```
 
 Windows: Task Scheduler → Create Basic Task → Daily, repeat every 30 minutes →
@@ -457,7 +524,15 @@ Start a program → `pythonw.exe`, arguments `app.py --scan`, start in the app f
 
 | | macOS | Windows |
 |---|---|---|
-| Config, database, keys, log | `~/Library/Application Support/eBay Deal Hunter` | `%APPDATA%\eBay Deal Hunter` |
+| Config, database, keys, log | `~/Library/Application Support/Deal Hunter` | `%APPDATA%\Deal Hunter` |
+
+**Coming from eBay Deal Hunter (2.7 or older)?** The folder used to be called
+`eBay Deal Hunter`. The first time 2.8 starts it renames that folder to
+`Deal Hunter`, in one step, with your config, database, keys and log inside. Nothing
+is copied, merged or deleted. Close the old version first. If the rename can't be
+done (on Windows, when the old version is still open) the app carries on using the
+old folder, says so in the log, and tries again next time. If both folders somehow
+hold data, the new one is used and the old one is left alone for you to sort out.
 
 Deleting that folder resets everything. The keys file is written owner-readable only.
 The app's window talks to a server bound to `127.0.0.1` and every request carries a
@@ -530,7 +605,7 @@ works again.
 app.py                  entry point - window, CLI, self-test, crash net
 dealhunter/
   core.py               the engine: search, condition judging, scoring, storage
-  sources.py            Back Market, musicMagpie, Cash Converters, Shopify stores, HotUKDeals, Reddit
+  sources.py            Cash Converters, the Shopify and WooCommerce shops, HotUKDeals, Reddit
   sites.py              the curated quick-link list for other sites (CeX search itself is in core.py)
   server.py             local HTTP server and JSON API
   ui.py                 the interface, one self-contained page

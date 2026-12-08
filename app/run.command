@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run eBay Deal Hunter from source on macOS, setting up a virtual environment
+# Run Deal Hunter from source on macOS, setting up a virtual environment
 # the first time. Use build-app.command if you want a standalone .app instead.
 cd "$(dirname "$0")" || exit 1
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"

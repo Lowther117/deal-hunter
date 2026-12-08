@@ -12,6 +12,11 @@ core.process_records() apply unchanged. Two kinds:
            Refurbished: condition trusted, discount bar lowered by the
            refurbished allowance.
 
+           Shops on Shopify or WooCommerce (Reboxed, Hoxton Macs, UR, Stock
+           Must Go, Cash Generator, Harrison Cameras, The iOutlet, and any
+           you add) publish their whole catalogue as JSON. That is read a few
+           times a day and every watch is matched against it.
+
   FEEDS  - HotUKDeals (RSS) and r/hardwareswapuk (Reddit's public JSON). There
            is no search, so each feed is fetched once per scan and every item
            is matched against every enabled watch. They land on the Feeds tab
@@ -34,6 +39,7 @@ import html
 import json
 import re
 import time
+import zlib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -343,7 +349,34 @@ SHOPIFY_STORES = {
         "name": "Stock Must Go", "domain": "www.stockmustgo.co.uk",
         "why": "Stock Must Go refurbished stock - warranty and returns terms are on the listing",
     },
+    # A pawn chain, not a refurbisher: about 12,000 one-off items, each tagged
+    # with its grade and with whether the branch will post it. `pages` lets it
+    # read past shopify_max_pages, which would stop at the first 2,000.
+    "cashgenerator": {
+        "name": "Cash Generator", "domain": "www.cashgenerator.co.uk",
+        "why": "Cash Generator pawn-shop stock, checked in store - returns terms are on the listing",
+        "pages": 60, "grade": "pre-owned", "tags": True,
+    },
+    # Sells new kit as well - most of 7,500 products. Only its "used" collection
+    # is read (about 1,600), and only the product types that start "Used".
+    "harrisoncameras": {
+        "name": "Harrison Cameras", "domain": "www.harrisoncameras.co.uk",
+        "why": "Harrison Cameras used stock, checked by the shop - warranty terms are on the listing",
+        "collection": "used", "only_type": "used", "grade": "used", "pages": 16,
+    },
 }
+
+# Shops on WooCommerce, read through its Store API (/wp-json/wc/store/v1) -
+# public by design, no key. Same idea as the Shopify catalogue.
+WOO_STORES = {
+    "theioutlet": {
+        "name": "The iOutlet", "domain": "www.theioutlet.com",
+        "why": "The iOutlet refurbished stock, 12-month warranty - returns terms are on the listing",
+    },
+}
+
+# Things a shop lists beside its stock that are not stock.
+_NOT_STOCK_RE = re.compile(r"\b(repairs?|gift ?cards?|vouchers?|extended warranty|insurance)\b", re.I)
 
 # domain -> (fetched at, records)
 _CATALOGUES: dict[str, tuple[float, list[dict]]] = {}
@@ -357,20 +390,47 @@ _GRADE_IN_TITLE_RE = re.compile(
     r"(?:-\s*|grade\s+)(pristine|premium|excellent|very good|great|good|fair)\s*$", re.I)
 
 
-def _shopify_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bool = False) -> list[dict]:
-    """One record per product that has something in stock: its cheapest
-    in-stock variant. Cached for shop_cache_hours."""
+def _base_url(domain: str) -> str:
+    return "https://" + domain.strip().strip("/").replace("https://", "").replace("http://", "")
+
+
+def _slug(domain: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", domain.lower().replace("www.", ""))[:24]
+
+
+def _cached_catalogue(domain: str, cfg: dict, fresh: bool):
     ttl = float(cfg.get("shop_cache_hours", 6) or 0) * 3600
     hit = _CATALOGUES.get(domain)
     if hit and ttl and not fresh and time.time() - hit[0] < ttl:
         return hit[1]
+    return None
 
-    base = "https://" + domain.strip().strip("/").replace("https://", "").replace("http://", "")
-    pages = max(1, int(cfg.get("shopify_max_pages", 8) or 8))
-    slug = re.sub(r"[^a-z0-9]+", "", domain.lower().replace("www.", ""))[:24]
+
+def _shopify_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bool = False,
+                       max_pages: int | None = None, opts: dict | None = None) -> list[dict]:
+    """One record per product that has something in stock: its cheapest
+    in-stock variant. Cached for shop_cache_hours.
+
+    `opts` is the built-in store's own entry, for the few that need more than
+    a name and an address: `pages` (a longer catalogue than shopify_max_pages),
+    `collection` (read one collection, not the whole shop), `only_type` (keep
+    only product types starting with this), `grade` (what
+    to call stock with no grade of its own) and `tags` (Cash Generator's
+    grade and collection-only tags)."""
+    opts = opts or {}
+    cached = _cached_catalogue(domain, cfg, fresh)
+    if cached is not None:
+        return cached
+
+    base = _base_url(domain)
+    pages = max(1, int(max_pages or opts.get("pages") or cfg.get("shopify_max_pages", 8) or 8))
+    only_type = str(opts.get("only_type") or "").lower()
+    path = f"/collections/{opts['collection']}" if opts.get("collection") else ""
+    no_grade = str(opts.get("grade") or "refurbished")
+    slug = _slug(domain)
     out, seen = [], set()
     for page in range(1, pages + 1):
-        payload = _get_json(f"{base}/products.json?limit=250&page={page}", label=name,
+        payload = _get_json(f"{base}{path}/products.json?limit=250&page={page}", label=name,
                             headers={"Referer": base + "/"})
         products = payload.get("products") if isinstance(payload, dict) else None
         if products is None:
@@ -381,6 +441,20 @@ def _shopify_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bo
             if not pid or pid in seen:
                 continue
             seen.add(pid)
+            if only_type and not str(prod.get("product_type") or "").lower().startswith(only_type):
+                continue
+            tag_grade, collect_from = "", ""
+            if opts.get("tags"):
+                tags = prod.get("tags") or []
+                for tag in (tags.split(",") if isinstance(tags, str) else tags):
+                    tag = str(tag).strip()
+                    low = tag.lower()
+                    if low.startswith("fulfilment:collection only"):
+                        collect_from = tag.split(" from ", 1)[-1]
+                    elif low in ("new", "new other") or re.match(r"(pre-owned|refurbished): grade [a-f]$", low):
+                        tag_grade = tag.replace(": ", ", ")
+                if tag_grade.lower().endswith("grade f"):
+                    continue            # the shop's own mark for faulty and spares-only
             # Which of the product's options are cosmetic (colour) or a grade,
             # and which make it a different thing to buy (128GB vs 512GB)?
             spec_pos, grade_pos = [], None
@@ -419,36 +493,169 @@ def _shopify_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bo
                 grade = str(variant.get(f"option{grade_pos}") or "").strip() if grade_pos else ""
                 if not grade:
                     m = _GRADE_IN_TITLE_RE.search(title)
-                    grade = m.group(1) if m else ""
+                    grade = m.group(1) if m else tag_grade
+                # a branch of the shop ("Cash Generator Leyland") is where it is, not who made it
+                branch = vendor if vendor.lower().startswith(name.lower() + " ") else ""
                 suffix = re.sub(r"[^a-z0-9]+", "", spec.lower())
                 rec = _base_record(
                     f"shp-{slug}-{pid}" + (f"-{suffix}" if suffix else ""),
                     f"{title} - {spec}" if spec else title, price,
                     f"{base}/products/{prod.get('handle') or ''}?variant={variant.get('id') or ''}",
-                    condition=f"{name} - {grade or 'refurbished'}", image=image, seller=name,
-                    location=f"{name} (UK delivery)",
+                    condition=f"{name} - {grade or no_grade}", image=image, seller=name,
+                    location=(f"{branch} - collection only" if collect_from
+                              else f"{branch or name} (UK delivery)"),
                     why=(f"{grade} - " if grade else "") + why,
                     categories=str(prod.get("product_type") or ""))
+                if collect_from:
+                    rec["collect_from"] = collect_from
                 # a vendor that is just the shop's own name says nothing about the item
-                if vendor and vendor.lower() not in (name.lower(), domain.lower(),
-                                                     domain.lower().replace("www.", "")):
+                if vendor and not branch and vendor.lower() not in (
+                        name.lower(), domain.lower(), domain.lower().replace("www.", "")):
                     rec["specs"].setdefault("brand", vendor)
                 out.append(rec)
         if len(products) < 250:
             break
         time.sleep(0.4)             # be polite
     else:
-        log(f"  [{name}] catalogue is longer than {pages} pages - read the first "
-            f"{pages * 250:,} products (raise shopify_max_pages in config.json for more)")
+        if not max_pages:               # a Test reads one page on purpose
+            log(f"  [{name}] catalogue is longer than {pages} pages - read the first "
+                f"{pages * 250:,} products (raise shopify_max_pages in config.json for more)")
     _CATALOGUES[domain] = (time.time(), out)
     return out
 
 
-def _shopify_match(records: list[dict], watch: dict) -> list[dict]:
+def _woo_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bool = False,
+                   max_pages: int | None = None) -> list[dict]:
+    """A WooCommerce shop's in-stock products through its Store API, 100 a
+    page. Shops like The iOutlet list every colour and grade of a model as a
+    product of its own ("iPhone 13 128GB - Blue - Grade B"), so those parts
+    come out of the title and the cheapest of each model is the row shown -
+    the same result the Shopify reader gets from variants."""
+    cached = _cached_catalogue(domain, cfg, fresh)
+    if cached is not None:
+        return cached
+
+    base = _base_url(domain)
+    pages = max(1, int(max_pages or cfg.get("woo_max_pages", 20) or 20))
+    slug = _slug(domain)
+    cheapest: dict[str, tuple[float, dict]] = {}
+    for page in range(1, pages + 1):
+        payload = _get_json(f"{base}/wp-json/wc/store/v1/products?per_page=100&page={page}"
+                            "&stock_status=instock", label=name, headers={"Referer": base + "/"})
+        if not isinstance(payload, list):
+            raise SourceError(f"{name} did not return a WooCommerce catalogue - is "
+                              f"{domain} a WooCommerce store?", fatal=True)
+        for prod in payload:
+            if not isinstance(prod, dict) or not prod.get("is_in_stock") \
+                    or prod.get("is_purchasable") is False or prod.get("is_password_protected"):
+                continue
+            prices = prod.get("prices") or {}
+            if str(prices.get("currency_code") or "GBP").upper() != "GBP":
+                continue
+            try:
+                price = int(prices.get("price") or 0) / (10 ** int(prices.get("currency_minor_unit", 2)))
+            except (TypeError, ValueError):
+                continue
+            if price <= 0:
+                continue
+            grade, colours = "", set()
+            for attr in prod.get("attributes") or []:
+                aname = str(attr.get("name") or "").lower()
+                terms = [html.unescape(str(t.get("name") or "")).strip() for t in attr.get("terms") or []]
+                if _GRADE_RE.search(aname) and len(terms) == 1:
+                    grade = terms[0]
+                elif _COSMETIC_RE.search(aname):
+                    colours.update(t.lower() for t in terms)
+            title = html.unescape(str(prod.get("name") or "")).replace("\u2013", "-").replace("\u2014", "-")
+            kept = []
+            for part in re.split(r"\s+-\s+", title):
+                low = part.strip().lower()
+                if low in colours:
+                    continue
+                if low.startswith("grade "):
+                    grade = grade or part.strip()[6:]
+                    continue
+                kept.append(part.strip())
+            model = " - ".join(k for k in kept if k)
+            if not model or _NOT_STOCK_RE.search(model):
+                continue
+            images = prod.get("images") or []
+            rec = _base_record(
+                f"woo-{slug}-{zlib.crc32(model.lower().encode('utf-8')):08x}", model, price,
+                str(prod.get("permalink") or base),
+                condition=f"{name} - {('grade ' + grade) if grade else 'refurbished'}",
+                image=(images[0].get("src") or "") if images else "", seller=name,
+                location=f"{name} (UK delivery)",
+                why=(f"grade {grade} - " if grade else "") + why,
+                categories=", ".join(html.unescape(str(c.get("name") or ""))
+                                     for c in (prod.get("categories") or [])[:3]))
+            if model not in cheapest or price < cheapest[model][0]:
+                cheapest[model] = (price, rec)
+        if len(payload) < 100:
+            break
+        time.sleep(0.4)             # be polite
+    else:
+        if not max_pages:
+            log(f"  [{name}] catalogue is longer than {pages} pages - read the first "
+                f"{pages * 100:,} products (raise woo_max_pages in config.json for more)")
+    out = [rec for _, rec in cheapest.values()]
+    _CATALOGUES[domain] = (time.time(), out)
+    return out
+
+
+# domain -> "shopify" or "woo", once a store you added has answered as one.
+_STORE_KIND: dict[str, str] = {}
+
+
+def _any_catalogue(name: str, domain: str, why: str, cfg: dict, *, fresh: bool = False,
+                   max_pages: int | None = None) -> list[dict]:
+    """A store from "shopify_stores" in config.json: Shopify first, then
+    WooCommerce, and whichever answered is remembered for next time."""
+    kind = _STORE_KIND.get(domain)
+    if kind != "woo":
+        try:
+            records = _shopify_catalogue(name, domain, why, cfg, fresh=fresh, max_pages=max_pages)
+            _STORE_KIND[domain] = "shopify"
+            return records
+        except SourceError as exc:
+            if kind == "shopify" or "Network problem" in str(exc):
+                raise
+    try:
+        records = _woo_catalogue(name, domain, why, cfg, fresh=fresh, max_pages=max_pages)
+    except SourceError as exc:
+        if kind == "woo" or "Network problem" in str(exc):
+            raise
+        raise SourceError(f"{name} ({domain}) has no catalogue the app can read - it has to "
+                          "be a Shopify or WooCommerce shop.", fatal=True) from exc
+    _STORE_KIND[domain] = "woo"
+    return records
+
+
+def _shopify_match(records: list[dict], watch: dict, cfg: dict | None = None) -> list[dict]:
+    """The catalogue rows this watch wants. Stock a branch will not post is
+    dropped unless the branch is in one of your `local_towns`."""
     cap = watch.get("max_price")
     floor = watch.get("min_price") or 0
-    return [dict(r, specs=dict(r.get("specs") or {})) for r in records
-            if r["total"] >= floor and (not cap or r["total"] <= cap) and is_relevant(r, watch)]
+    out = []
+    for r in records:
+        if r["total"] < floor or (cap and r["total"] > cap):
+            continue
+        local = ""
+        if r.get("collect_from"):
+            local = _local(cfg or {}, r["collect_from"])
+            if not local:
+                continue
+        if not is_relevant(r, watch):
+            continue
+        rec = dict(r, specs=dict(r.get("specs") or {}))
+        if local:
+            rec["location"] += " - local, can collect"
+        out.append(rec)
+    return out
+
+
+def _fresh(cfg: dict) -> bool:
+    return not float(cfg.get("shop_cache_hours", 6) or 0)
 
 
 def _shopify_source(key: str):
@@ -456,33 +663,45 @@ def _shopify_source(key: str):
 
     def search(watch: dict, cfg: dict) -> list[dict]:
         records = _shopify_catalogue(store["name"], store["domain"], store["why"], cfg,
-                                     fresh=not float(cfg.get("shop_cache_hours", 6) or 0))
-        return _shopify_match(records, watch)
+                                     fresh=_fresh(cfg), opts=store)
+        return _shopify_match(records, watch, cfg)
     search.__doc__ = f"{store['name']}'s Shopify catalogue, matched against the watch."
     return search
 
 
+def _woo_source(key: str):
+    store = WOO_STORES[key]
+
+    def search(watch: dict, cfg: dict) -> list[dict]:
+        records = _woo_catalogue(store["name"], store["domain"], store["why"], cfg, fresh=_fresh(cfg))
+        return _shopify_match(records, watch, cfg)
+    search.__doc__ = f"{store['name']}'s WooCommerce catalogue, matched against the watch."
+    return search
+
+
 def search_custom_stores(watch: dict, cfg: dict) -> list[dict]:
-    """The stores listed under "shopify_stores" in config.json. One that fails
+    """The stores listed under "shopify_stores" in config.json - Shopify or
+    WooCommerce, despite the key's name, which is kept so existing config
+    files carry on working. One that fails
     is logged and skipped - it does not take the others down with it."""
     out = []
     for store in cfg.get("shopify_stores") or []:
         if not isinstance(store, dict) or not store.get("domain") or store.get("enabled") is False:
             continue
         if any(str(store["domain"]).lower().replace("www.", "") == b["domain"].replace("www.", "")
-               for b in SHOPIFY_STORES.values()):
+               for b in (*SHOPIFY_STORES.values(), *WOO_STORES.values())):
             continue                    # already built in - don't list everything twice
         name = str(store.get("name") or store["domain"])
         try:
-            records = _shopify_catalogue(
+            records = _any_catalogue(
                 name, str(store["domain"]), str(store.get("why") or f"{name} shop stock"), cfg,
-                fresh=not float(cfg.get("shop_cache_hours", 6) or 0))
+                fresh=_fresh(cfg))
         except SourceError as exc:
             if store["domain"] not in _CUSTOM_WARNED:
                 _CUSTOM_WARNED.add(store["domain"])
                 log(f"  ! {name}: {exc}")
             continue
-        out.extend(_shopify_match(records, watch))
+        out.extend(_shopify_match(records, watch, cfg))
     return out
 
 
@@ -501,7 +720,11 @@ def _price_in(text: str) -> float:
     return money(m.group(1).replace(",", "")) if m else 0.0
 
 
-HUKD_FEEDS = ["https://www.hotukdeals.com/rss/new", "https://www.hotukdeals.com/rss/hot"]
+# The third is HotUKDeals' Amazon Resale tag (still named for Amazon Warehouse
+# in the address): returned and open-box Amazon stock that someone has posted.
+# It is the only free way to Amazon's prices - see the README for the rest.
+HUKD_FEEDS = ["https://www.hotukdeals.com/rss/new", "https://www.hotukdeals.com/rss/hot",
+              "https://www.hotukdeals.com/rss/tag/amazon-warehouse"]
 
 
 def fetch_hotukdeals(cfg: dict) -> list[dict]:
@@ -549,7 +772,7 @@ def fetch_hotukdeals(cfg: dict) -> list[dict]:
 
 
 REDDIT_HWS = "https://www.reddit.com/r/hardwareswapuk/new.json?limit=100&raw_json=1"
-REDDIT_UA = f"ebay-deal-hunter/{__version__} (personal desktop app; read-only)"
+REDDIT_UA = f"deal-hunter/{__version__} (personal desktop app; read-only)"
 
 
 def fetch_reddit_hws(cfg: dict) -> list[dict]:
@@ -630,6 +853,9 @@ SOURCES = {
     "hoxtonmacs":     ("Hoxton Macs",      "shop", _shopify_source("hoxtonmacs")),
     "ur":             ("UR",               "shop", _shopify_source("ur")),
     "stockmustgo":    ("Stock Must Go",    "shop", _shopify_source("stockmustgo")),
+    "theioutlet":     ("The iOutlet",      "shop", _woo_source("theioutlet")),
+    "cashgenerator":  ("Cash Generator",   "shop", _shopify_source("cashgenerator")),
+    "harrisoncameras": ("Harrison Cameras", "shop", _shopify_source("harrisoncameras")),
     "custom_stores":  ("Your stores",      "shop", search_custom_stores),
     "hukd":           ("HotUKDeals",       "feed", fetch_hotukdeals),
     "reddit_hws":     ("r/hardwareswapuk", "feed", fetch_reddit_hws),
@@ -641,8 +867,9 @@ FEED_SOURCE_LABELS = [label for label, kind, _ in SOURCES.values() if kind == "f
 def test_source(key: str, cfg: dict) -> tuple[bool, str]:
     """One live call, for the Settings tab's Test button. Bypasses the cache."""
     label, kind, fn = SOURCES[key]
-    if key in SHOPIFY_STORES or key == "custom_stores":
+    if key in SHOPIFY_STORES or key in WOO_STORES or key == "custom_stores":
         stores = ([SHOPIFY_STORES[key]] if key in SHOPIFY_STORES else
+                  [WOO_STORES[key]] if key in WOO_STORES else
                   [s for s in (cfg.get("shopify_stores") or [])
                    if isinstance(s, dict) and s.get("domain") and s.get("enabled") is not False])
         if not stores:
@@ -651,10 +878,21 @@ def test_source(key: str, cfg: dict) -> tuple[bool, str]:
         parts, ok = [], True
         for store in stores:
             name = str(store.get("name") or store["domain"])
+            domain, why = str(store["domain"]), str(store.get("why") or "")
+            # One page is enough to know it answers - and is not the catalogue,
+            # so whatever was cached before the test goes back afterwards.
+            kept = _CATALOGUES.get(domain)
             try:
-                found = _shopify_catalogue(name, str(store["domain"]), str(store.get("why") or ""),
-                                           dict(cfg, shopify_max_pages=1), fresh=True)
-                _CATALOGUES.pop(str(store["domain"]), None)     # one page is not the catalogue
+                if key in SHOPIFY_STORES:
+                    found = _shopify_catalogue(name, domain, why, cfg, fresh=True, max_pages=1, opts=store)
+                elif key in WOO_STORES:
+                    found = _woo_catalogue(name, domain, why, cfg, fresh=True, max_pages=1)
+                else:
+                    found = _any_catalogue(name, domain, why, cfg, fresh=True, max_pages=1)
+                if kept:
+                    _CATALOGUES[domain] = kept
+                else:
+                    _CATALOGUES.pop(domain, None)
             except SourceError as exc:
                 ok = False
                 parts.append(f"{name}: {exc}")

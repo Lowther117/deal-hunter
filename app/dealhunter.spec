@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller spec for eBay Deal Hunter.
+PyInstaller spec for Deal Hunter.
 
 The same file builds on macOS and on Windows - `sys.platform` picks the right
 shape for each:

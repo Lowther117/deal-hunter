@@ -67,8 +67,9 @@ QUICK_LINKS = [
                               + urllib.parse.quote_plus(_clean(q)),
     },
     {
-        "name": "Amazon Warehouse",
-        "why": "Returned and open-box stock, full Amazon returns policy applies",
+        "name": "Amazon Resale",
+        "why": "Returned and open-box stock (it used to be Amazon Warehouse), "
+               "full Amazon returns policy applies - no free way to search it from the app",
         "url": lambda q, cap: "https://www.amazon.co.uk/s?k="
                               + urllib.parse.quote_plus(_clean(q))
                               + "&i=warehouse-deals",

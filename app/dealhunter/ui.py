@@ -7,7 +7,7 @@ _PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>eBay Deal Hunter</title>
+<title>Deal Hunter</title>
 <style>
   /* House palettes (dealhunter/theme.py), the same four as Winnow. Phosphor
      glass is the default; the theme button, Ctrl+D (Glass -> Phosphor -> Dark
@@ -158,7 +158,8 @@ _PAGE = r"""<!DOCTYPE html>
   .src.ebayrefurb { border-color: var(--good); color: var(--good); }
   .src.cex { border-color: var(--bad); color: var(--bad); }
   .src.backmarket, .src.musicmagpie, .src.cashconverters, .src.reboxed, .src.hoxtonmacs,
-  .src.ur, .src.stockmustgo, .src.yourstores { border-color: var(--good); color: var(--good); }
+  .src.ur, .src.stockmustgo, .src.theioutlet, .src.cashgenerator, .src.harrisoncameras,
+  .src.yourstores { border-color: var(--good); color: var(--good); }
   .src.hotukdeals, .src.rhardwareswapuk { border-color: var(--warn); color: var(--warn); }
 
   /* ---- cards / panels ---- */
@@ -223,7 +224,7 @@ _PAGE = r"""<!DOCTYPE html>
 <div class="wrap">
   <header>
     <div class="titlerow">
-      <h1>eBay Deal Hunter</h1>
+      <h1>Deal Hunter</h1>
       <span class="status"><span class="dot" id="dot"></span><span id="statusText">Starting…</span></span>
       <span class="spacer"></span>
       <button id="btnScan" class="primary">Scan now</button>
@@ -303,7 +304,7 @@ _PAGE = r"""<!DOCTYPE html>
       <div id="siteToggles"></div>
       <div class="meta" style="margin-top:10px">
         Sites that can't be searched from here — Vinted (bot-blocked), Facebook Marketplace
-        (needs a login), Gumtree, Amazon Warehouse and the rest — appear as
+        (needs a login), Gumtree, Amazon Resale and the rest — appear as
         one-click search buttons on each watch instead. Scraping them would break within
         weeks and breaches their terms; a link that opens the right search does not.
       </div>
@@ -801,9 +802,9 @@ function fillSettings() {
     { k: "ebay_auctions", n: "eBay UK — auctions ending soon",
       d: "Auctions closing within the next 12 hours, priced on the current bid rather than the start price. This is where things genuinely go under value — but the price can still climb before it ends." },
     { k: "backmarket", n: "Back Market",
-      d: "Graded refurbished tech (Fair / Good / Excellent) with a 12-month minimum warranty and 30-day returns — the safest place on the list. Searched through the index its own site uses; no keys. Treated like eBay Refurbished for the discount bar." },
+      d: "Graded refurbished tech with a 12-month minimum warranty and 30-day returns. Not working at the moment: since late 2026 its search answers the app with a bot check, so this is off unless you switch it on. Press Test to see whether that has changed." },
     { k: "musicmagpie", n: "musicMagpie",
-      d: "Refurbished phones, laptops, consoles and media, 12-month warranty, free delivery. Searched through its store's own search service; no keys. Cheapest in-stock grade is shown." },
+      d: "Refurbished phones, laptops, consoles and media, 12-month warranty. Not working at the moment: since late 2026 its search answers the app with a bot check, so this is off unless you switch it on. Press Test to see whether that has changed." },
     { k: "cashconverters", n: "Cash Converters",
       d: "High-street pawn stock, tested in store, listed nationally. Collection-only items are dropped unless the store is in your local_towns (config.json); posted items carry their postage in the total. Condition is the shop's 2–5 rating where given." },
     { k: "reboxed", n: "Reboxed",
@@ -814,10 +815,16 @@ function fillSettings() {
       d: "Refurbished phones, tablets and wearables. Read and matched the same way. No keys." },
     { k: "stockmustgo", n: "Stock Must Go",
       d: "Refurbished ex-business laptops and desktops — Dell, HP, Lenovo — with the full spec in every title, so the RAM, storage and CPU filters work on it. No keys." },
+    { k: "theioutlet", n: "The iOutlet",
+      d: "Refurbished phones, iPads, Macs and Apple Watches, graded, with a 12-month warranty. Read and matched the same way. No keys." },
+    { k: "cashgenerator", n: "Cash Generator",
+      d: "High-street pawn stock, about 12,000 items, graded A to D by the branch. Items a branch won't post are dropped unless it is in your local_towns (config.json). Postage is added at checkout, so it is not in the total. No keys." },
+    { k: "harrisoncameras", n: "Harrison Cameras — used",
+      d: "Used cameras, lenses and accessories from a camera shop. Its new stock is left out. No keys." },
     { k: "custom_stores", n: "Your stores",
-      d: "Any other Shopify shop you add to config.json as shopify_stores: [{\"name\": \"Shop name\", \"domain\": \"www.example.co.uk\"}]. Nothing is searched until you list one. Press Test to check that a shop you've added answers." },
+      d: "Any other Shopify or WooCommerce shop you add to config.json as shopify_stores: [{\"name\": \"Shop name\", \"domain\": \"www.example.co.uk\"}]. Nothing is searched until you list one. Press Test to check that a shop you've added answers." },
     { k: "hukd", n: "HotUKDeals — feed",
-      d: "The site's new and hot RSS feeds, matched against your watches and shown on the Feeds tab. New items from shops, not the used market — useful for spotting when new undercuts used. Add tag feeds as hukd_tags in config.json." },
+      d: "The site's new and hot RSS feeds, plus its Amazon Resale feed, matched against your watches and shown on the Feeds tab. Mostly new items from shops, not the used market — useful for spotting when new undercuts used. This is as close as the app gets to Amazon. Add tag feeds as hukd_tags in config.json." },
     { k: "reddit_hws", n: "r/hardwareswapuk — feed",
       d: "Private sales posted to Reddit, read through its public listing, shown on the Feeds tab. No buyer protection at all — PayPal Goods & Services or nothing. Off by default; press Test to see whether Reddit is answering from this machine." },
     { k: "cex", n: "CeX — online stock",
@@ -836,13 +843,16 @@ function fillSettings() {
         ? "Live Buy It Now listings — the biggest sample by far. Not counted yet: no API keys saved."
         : "Live Buy It Now listings — the biggest sample by far. One API call per watch each time prices are refreshed." },
     { k: "cex", n: "CeX", d: "CeX's sell price for every matching box, in stock or not. Tested and warrantied, so it sits above private sales." },
-    { k: "backmarket", n: "Back Market", d: "Refurbished prices with a warranty." },
-    { k: "musicmagpie", n: "musicMagpie", d: "Refurbished prices, cheapest in-stock grade per model." },
+    { k: "backmarket", n: "Back Market", d: "Refurbished prices with a warranty. Not answering the app at the moment." },
+    { k: "musicmagpie", n: "musicMagpie", d: "Refurbished prices, cheapest in-stock grade per model. Not answering the app at the moment." },
     { k: "cashconverters", n: "Cash Converters", d: "High-street pawn stock — the closest the shops get to private-sale prices." },
     { k: "reboxed", n: "Reboxed", d: "Refurbished phones, tablets and consoles." },
     { k: "hoxtonmacs", n: "Hoxton Macs", d: "Refurbished Macs and iPads." },
     { k: "ur", n: "UR", d: "Refurbished phones and tablets." },
     { k: "stockmustgo", n: "Stock Must Go", d: "Refurbished business laptops and desktops." },
+    { k: "theioutlet", n: "The iOutlet", d: "Refurbished phones, iPads and Macs." },
+    { k: "cashgenerator", n: "Cash Generator", d: "High-street pawn stock, priced to sell." },
+    { k: "harrisoncameras", n: "Harrison Cameras", d: "Used cameras and lenses." },
   ].map(m => `
     <div class="wrow" style="grid-template-columns:44px 1fr;border:none;padding:8px 0">
       <button class="toggle" aria-pressed="${market[m.k] !== false}" data-market="${m.k}"></button>
@@ -1024,9 +1034,9 @@ $("btnSaveSettings").onclick = async () => {
   if (res.ok) refresh();
 };
 $("btnQuit").onclick = async () => {
-  if (!confirm("Stop eBay Deal Hunter? Any scan in progress is abandoned.")) return;
+  if (!confirm("Stop Deal Hunter? Any scan in progress is abandoned.")) return;
   try { await api("/api/quit", {}); } catch (e) { /* server already gone */ }
-  document.body.innerHTML = '<div class="wrap"><div class="card empty">eBay Deal Hunter has stopped. You can close this tab.</div></div>';
+  document.body.innerHTML = '<div class="wrap"><div class="card empty">Deal Hunter has stopped. You can close this tab.</div></div>';
 };
 $("btnBrowseDir").onclick = async () => {
   // Native folder picker when the app has its own window; in a browser tab

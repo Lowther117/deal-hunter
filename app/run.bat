@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-REM Run eBay Deal Hunter from source on Windows, setting up a virtual
+REM Run Deal Hunter from source on Windows, setting up a virtual
 REM environment the first time. Use build-exe.bat if you want a standalone
 REM .exe instead.
 cd /d "%~dp0"

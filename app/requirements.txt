@@ -1,4 +1,4 @@
-# eBay Deal Hunter - runtime + build requirements
+# Deal Hunter - runtime + build requirements
 #
 # The app itself (dealhunter/core.py, server.py, paths.py, ui.py, theme.py) runs on the
 # Python standard library alone - no third-party packages are needed to scan,

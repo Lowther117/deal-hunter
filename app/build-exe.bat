@@ -19,7 +19,7 @@ set "LOG=%HERE%build-win-log.txt"
 set "EXE=%HERE%dist\Deal Hunter.exe"
 set "REPORT=%HERE%dist\dealhunter-selftest.txt"
 
-echo eBay Deal Hunter exe build> "%LOG%"
+echo Deal Hunter exe build> "%LOG%"
 echo %DATE% %TIME%>> "%LOG%"
 echo.
 echo Building the standalone "Deal Hunter.exe". This takes a few minutes.
@@ -144,7 +144,7 @@ if "%RC%"=="0" (
     echo Done: %EXE%
     echo.
     echo Copy it anywhere - Desktop, or C:\Users\%USERNAME%\Apps\. It keeps its
-    echo settings and its database in %%APPDATA%%\eBay Deal Hunter, not next to
+    echo settings and its database in %%APPDATA%%\Deal Hunter, not next to
     echo the exe, so it can be moved or replaced without losing anything.
     echo.
     echo First launch only: the exe is not code-signed, so SmartScreen shows

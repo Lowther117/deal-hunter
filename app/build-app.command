@@ -22,7 +22,7 @@ REPORT="dist/dealhunter-selftest.txt"
 say()  { printf '\n== %s\n' "$1"; }
 fail() { printf '\nBuild stopped: %s\nFull log: %s/%s\n' "$1" "$PWD" "$LOG"; exit 1; }
 
-printf 'eBay Deal Hunter app build - %s\n' "$(date)"
+printf 'Deal Hunter app build - %s\n' "$(date)"
 printf 'macOS %s on %s\n' "$(sw_vers -productVersion 2>/dev/null)" "$(uname -m)"
 
 # --------------------------------------------------------------------------
@@ -236,7 +236,7 @@ if [ "$RESULT" = ok ]; then
 Done: $PWD/$APP
 
 Drag it into /Applications. It keeps its settings and its database in
-~/Library/Application Support/eBay Deal Hunter, not inside the app, so it
+~/Library/Application Support/Deal Hunter, not inside the app, so it
 can be moved or replaced without losing anything.
 
 First launch only: the app is not signed with a paid Apple developer

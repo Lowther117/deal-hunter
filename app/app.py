@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-eBay Deal Hunter - desktop app entry point.
+Deal Hunter - desktop app entry point.
 
 Starts the local engine and opens it in a native window. If pywebview isn't
 installed (or has no backend on this machine) it falls back to the default
@@ -122,7 +122,7 @@ def _report(exc: BaseException) -> None:
     except Exception:
         pass
     summary = text.strip().splitlines()[-1] if text.strip() else repr(exc)
-    _show_dialog("eBay Deal Hunter could not start",
+    _show_dialog("Deal Hunter could not start",
                  "{}\n\nFull details: {}".format(summary, path))
 
 
@@ -244,6 +244,10 @@ def selftest() -> int:
         from dealhunter.paths import DATA_DIR
         folder = str(DATA_DIR)
         say("data folder: {}".format(folder))
+        from dealhunter.paths import APP_NAME, OLD_APP_NAME, OLD_SLUG
+        if os.path.basename(folder) in (OLD_APP_NAME, OLD_SLUG):
+            say("  note     : still under the old name - the first normal start "
+                "renames it to match \"{}\"".format(APP_NAME))
         writable = os.access(folder, os.W_OK)
         say("  writable : {}".format("yes" if writable else "NO"))
         if not writable:
@@ -353,6 +357,13 @@ def run(argv) -> int:
     core.load_config()  # writes the starter config on a fresh install
     httpd, url = server.start(args.port)
     core.log(f"Data folder: {DATA_DIR}")
+    from dealhunter import paths
+    if paths.MOVED_FROM:
+        core.log(f"The app is now called {APP_TITLE}: its data folder was renamed from "
+                 f"{paths.MOVED_FROM}. Nothing in it was changed.")
+    elif paths.MOVE_FAILED:
+        core.log(f"Still using the old data folder - {paths.MOVE_FAILED}. Close any other "
+                 "copy of the app and start this one again; nothing has been lost.")
 
     if args.browser or not open_window(url):
         # No window of our own, so there is nothing to close. The page shows a

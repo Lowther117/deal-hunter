@@ -1,5 +1,5 @@
 """
-eBay Deal Hunter - scanning engine.
+Deal Hunter - scanning engine.
 
 Pure standard library. Knows nothing about the GUI: it finds listings, judges
 their condition, scores them against the UK market, and stores the results.
@@ -35,7 +35,7 @@ EBAY_OAUTH_URL = "https://api.ebay.com/identity/v1/oauth2/token"
 EBAY_BROWSE_URL = "https://api.ebay.com/buy/browse/v1/item_summary/search"
 EBAY_SCOPE = "https://api.ebay.com/oauth/api_scope"
 
-USER_AGENT = f"ebay-deal-hunter/{__version__} (personal use)"
+USER_AGENT = f"deal-hunter/{__version__} (personal use)"
 
 # CeX searches its stock through Algolia, reached via a proxy on CeX's own
 # domain with a search-only key that every visitor's browser is handed (it can
@@ -171,16 +171,21 @@ DEFAULT_CONFIG = {
     # which sources are switched on for hunting, so CeX can be a price
     # reference without its stock filling the table. eBay only counts when
     # API keys are saved; the rest need no keys.
+    # Back Market and musicMagpie are off: since late 2026 both answer a plain
+    # request with a bot challenge. Their Test buttons say if that changes.
     "market_sources": {
         "ebay": True,
         "cex": True,
-        "backmarket": True,
-        "musicmagpie": True,
+        "backmarket": False,
+        "musicmagpie": False,
         "cashconverters": True,
         "reboxed": True,
         "hoxtonmacs": True,
         "ur": True,
         "stockmustgo": True,
+        "theioutlet": True,
+        "cashgenerator": True,
+        "harrisoncameras": True,
     },
     # Fewest comparable listings a market price is trusted on.
     "market_min_sample": 5,
@@ -189,13 +194,16 @@ DEFAULT_CONFIG = {
         "ebay_refurbished": True,
         "ebay_auctions": True,
         "cex": True,
-        "backmarket": True,
-        "musicmagpie": True,
+        "backmarket": False,
+        "musicmagpie": False,
         "cashconverters": True,
         "reboxed": True,
         "hoxtonmacs": True,
         "ur": True,
         "stockmustgo": True,
+        "theioutlet": True,
+        "cashgenerator": True,
+        "harrisoncameras": True,
         "custom_stores": True,
         "hukd": True,
         "reddit_hws": False,
@@ -1387,6 +1395,9 @@ MARKET_LABELS = {
     "hoxtonmacs": "Hoxton Macs",
     "ur": "UR",
     "stockmustgo": "Stock Must Go",
+    "theioutlet": "The iOutlet",
+    "cashgenerator": "Cash Generator",
+    "harrisoncameras": "Harrison Cameras",
 }
 
 # A listing priced under a quarter or over four times the middle of the sample

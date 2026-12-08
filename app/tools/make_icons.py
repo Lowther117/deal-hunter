@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate the eBay Deal Hunter app icon from scratch with Pillow.
+Generate the Deal Hunter app icon from scratch with Pillow.
 
 Nothing is loaded from disk - the artwork is drawn programmatically, so the
 build machine only needs Pillow. Everything is drawn on a 4x canvas and
