@@ -774,7 +774,7 @@ function watchList() {
               <option value="0"${w.specs_required ? "" : " selected"}>Keep it, flag "spec unclear"</option>
               <option value="1"${w.specs_required ? " selected" : ""}>Drop it</option>
             </select></label>
-            <label class="wide">Search query (eBay syntax: A OR B)<input type="text" data-s="query" value="${esc(w.query || "")}"></label>
+            <label class="wide">Search query (A OR B — each alternative complete: "dyson v8 OR dyson v11")<input type="text" data-s="query" value="${esc(w.query || "")}"></label>
             <label class="wide">Market baseline query (what a typical listing is called)<input type="text" data-s="baseline_query" value="${esc(w.baseline_query || "")}" placeholder="same as the search query if empty"></label>
             <label class="wide">Must include (all of)<input type="text" data-s="require_terms" value="${esc((w.require_terms || []).join(", "))}" placeholder="laptop"></label>
             <label class="wide">Must not include (any of)<input type="text" data-s="exclude_terms" value="${esc((w.exclude_terms || []).join(", "))}" placeholder="celeron, chromebook"></label>

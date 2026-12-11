@@ -135,6 +135,10 @@ DEFAULT_CONFIG = {
         "strap for", "band for", "mount for", "holder for", "stand for", "dock for",
         "remote for", "parts for", "spare for", "filter for", "lens cap", "lens hood",
         "ear tips", "eartips", "stickers for",
+        "case only", "box only", "empty box", "manual only", "cookbook",
+        "recipe book", "boot liner", "blade pack", "bottom cover", "base cover",
+        "bottom case", "palmrest", "touchpad", "sim tray", "storage case",
+        "with parts", "for bmw", "for audi", "for volvo", "for ford",
     ],
     "working_terms": [
         "fully working", "full working order", "in working order", "works perfectly",
@@ -269,6 +273,87 @@ def load_config() -> dict:
     return cfg
 
 
+# The watch queries that shipped before 2.9.1, as a short hash of each. They
+# were written "thinkpad t480 OR t490 OR t14", which eBay's API reads as one
+# search for a listing containing every one of those words, "or" included - so
+# it returned nothing, for every watch but the one with no OR in it. 2.9.1
+# sends alternatives in eBay's own form (see ebay_queries) and rewrites each
+# so every alternative stands on its own ("thinkpad t480 OR thinkpad t490").
+# A watch still carrying its old shipped query is moved to the new one; a
+# query that has been edited is left exactly as it is.
+_PRE_291_QUERIES = {
+    "Laptops - any brand": "c17e75bb03",
+    "ThinkPad": "2894ba4011",
+    "Dell business laptops": "12aaecfdc8",
+    "Gaming laptops": "ee610a384d",
+    "Headphones - premium": "7fc9966a0f",
+    "Hi-fi separates": "c705ea35c3",
+    "Speakers - portable & smart": "c3b7284588",
+    "SSDs": "57cdaeac17",
+    "Hard drives - desktop & NAS": "aaeb747a2f",
+    "NAS & external drives": "8696f36d5b",
+    "Memory & RAM": "2d2a09138e",
+    "Graphics cards": "12df0c69d2",
+    "Monitors": "ad965ad839",
+    "Cordless power tools": "f84ff27799",
+    "Hand & garden tools": "7b401f74c0",
+    "Cameras & lenses": "39666a5fa5",
+    "Surface & 2-in-1s": "fa361de317",
+    "CPUs": "48e302ca24",
+    "Desktop PCs": "4ae659437f",
+    "TVs": "45f163b0b7",
+    "Raspberry Pi & SBCs": "208462c46c",
+    "Robot vacuums": "c4fe1eedc3",
+    "Consoles - PS5, Xbox, Switch": "56a2f42488",
+    "Vacuums - Dyson & Shark": "3481e5d8fe",
+    "Pressure washers & mowers": "e7df1ef0b3",
+    "Heaters & dehumidifiers": "3e8b05aa5b",
+    "Golf clubs": "fc3dce85b7",
+    "Guitars": "fb8393a1c4",
+    "Watches - Seiko, Casio, Tissot": "c9ea8fe998",
+    "Trainers": "cf42caba0a",
+    "Sunglasses": "5dd6e38c74",
+    "Pokemon & trading cards": "5d7d0a17c1",
+}
+CATALOGUE_VERSION = 291
+
+
+def _upgrade_catalogue(cfg: dict) -> list[str]:
+    """One-off changes to watches saved by an older version. Returns what was
+    done, for the log."""
+    import hashlib
+    try:
+        if int(cfg.get("catalogue_version") or 0) >= CATALOGUE_VERSION:
+            return []
+    except (TypeError, ValueError):
+        pass
+    shipped = {w["name"]: w for w in WATCH_CATALOGUE}
+    requeried = relaxed = 0
+    for watch in cfg.get("watches") or []:
+        if not isinstance(watch, dict) or watch.get("name") not in shipped:
+            continue
+        new = shipped[watch["name"]]
+        digest = hashlib.sha1(str(watch.get("query", "")).encode("utf-8")).hexdigest()[:10]
+        if _PRE_291_QUERIES.get(watch["name"]) == digest:
+            watch["query"] = new["query"]
+            requeried += 1
+        # Strict was the shipped setting on 31 watches because eBay searches
+        # came back full of parts and broken units. That was the condition
+        # filter not working (fixed in 2.9); with it working, Strict throws
+        # away every ordinary "Used" listing that doesn't say "tested" in its
+        # title - about half of what eBay returns.
+        if watch.get("quality_mode") == "strict" and new.get("quality_mode") == "balanced":
+            watch["quality_mode"] = "balanced"
+            relaxed += 1
+    cfg["catalogue_version"] = CATALOGUE_VERSION
+    done = []
+    if requeried:
+        done.append(f"{requeried} watch search(es) rewritten so eBay understands them")
+    if relaxed:
+        done.append(f"{relaxed} watch(es) moved from Strict to Balanced (change any back on the Watches tab)")
+    return done
+
+
 def _adopt_new_watches(cfg: dict) -> None:
     """Add watches that a newer version brought to a config.json that predates
     them. Without this an upgraded install never sees anything new, because
@@ -288,11 +373,15 @@ def _adopt_new_watches(cfg: dict) -> None:
             if key not in sites:
                 sites[key] = default
                 new_sites.append(key)
-    if not added and not new_sites:
+    had_version = cfg.get("catalogue_version")
+    upgraded = _upgrade_catalogue(cfg)
+    if not added and not new_sites and cfg.get("catalogue_version") == had_version:
         return
     watches.extend(added)
     try:
         write_config_file(cfg)
+        for line in upgraded:
+            log("Upgraded: " + line)
         if added:
             log(f"Added {len(added)} new watch(es) from this version: "
                 + ", ".join(w["name"] for w in added))
@@ -687,6 +776,51 @@ class EbayClient:
         return collected[:limit]
 
 
+EBAY_QUERY_MAX = 100        # eBay's limit on the length of q
+
+
+def ebay_queries(query: str) -> list[str]:
+    """A watch query as eBay's API wants it.
+
+    A watch is written "thinkpad t480 OR thinkpad t490". eBay's search box on
+    the website reads OR; its API does not - there a space means AND and "or"
+    is one more word to find, so the query above matches nothing. The API's
+    own form for alternatives is brackets and commas: "(thinkpad t480,
+    thinkpad t490)". Alternatives that will not fit in one query of
+    EBAY_QUERY_MAX characters are spread over as many as it takes.
+    """
+    alts = []
+    for part in re.split(r"\s+OR\s+", query or "", flags=re.I):
+        part = re.sub(r"[(),]", " ", part)
+        part = re.sub(r"\s+", " ", part).strip()
+        if part and part.lower() not in (a.lower() for a in alts):
+            alts.append(part[:EBAY_QUERY_MAX - 2])
+    if len(alts) <= 1:
+        return alts
+    out, group = [], []
+    for alt in alts:
+        if group and len("(" + ", ".join(group + [alt]) + ")") > EBAY_QUERY_MAX:
+            out.append(group)
+            group = []
+        group.append(alt)
+    out.append(group)
+    return ["(" + ", ".join(g) + ")" if len(g) > 1 else g[0] for g in out]
+
+
+def ebay_search(client, query: str, filters: list[str], *, limit: int = 100,
+                sort: str | None = None, category_ids: list[str] | None = None) -> list[dict]:
+    """client.search() for a watch query, alternatives and all. One call
+    unless the alternatives are too long for one query."""
+    found, seen = [], set()
+    for q in ebay_queries(query):
+        for item in client.search(q, filters, limit=limit, sort=sort, category_ids=category_ids):
+            key = item.get("itemId") or id(item)
+            if key not in seen:
+                seen.add(key)
+                found.append(item)
+    return found
+
+
 # --------------------------------------------------------------------------- #
 # normalising + filtering
 # --------------------------------------------------------------------------- #
@@ -775,7 +909,14 @@ def _word_re(term: str, suffix: str = "") -> re.Pattern:
 
 def global_excludes(cfg: dict) -> list[str]:
     """The words that rule a listing out whatever the watch."""
-    return list(cfg["global_exclude_terms"]) + list(cfg.get("accessory_terms") or [])
+    # The shipped accessory words always apply, on top of any saved list: a
+    # config.json written by an earlier version carries its own copy, which
+    # would otherwise hide every word added since.
+    terms = list(cfg["global_exclude_terms"])
+    for term in list(cfg.get("accessory_terms") or []) + DEFAULT_CONFIG["accessory_terms"]:
+        if term not in terms:
+            terms.append(term)
+    return terms
 
 
 def title_blocked(title: str, excludes: list[str]) -> str | None:
@@ -1624,8 +1765,8 @@ def compute_market(conn, watch, cfg, excludes, *, client=None, cex=None, shops=N
 
     if client is not None and "ebay" not in dead:
         try:
-            raw = client.search(query, build_filters(watch, cfg, for_baseline=True),
-                                limit=limit, category_ids=watch.get("category_ids"))
+            raw = ebay_search(client, query, build_filters(watch, cfg, for_baseline=True),
+                              limit=limit, category_ids=watch.get("category_ids"))
             take("ebay", (normalise(item) for item in raw))
         except EbayError as exc:
             if is_auth_error(exc):
@@ -1699,8 +1840,8 @@ def scan_watch(client, conn, watch, cfg, baseline, pricer=None) -> tuple[int, in
     """eBay Buy It Now - the main source."""
     filters = build_filters(watch, cfg, for_baseline=False)
     try:
-        raw = client.search(
-            watch["query"],
+        raw = ebay_search(
+            client, watch["query"],
             filters,
             limit=watch.get("result_limit", 100),
             sort=watch.get("sort", "newlyListed"),
@@ -1748,8 +1889,8 @@ def scan_watch_refurbished(client, conn, watch, cfg, baseline, pricer=None) -> t
 
     filters = build_filters(relaxed, cfg, for_baseline=False)
     try:
-        raw = client.search(
-            watch["query"], filters,
+        raw = ebay_search(
+            client, watch["query"], filters,
             limit=watch.get("result_limit", 100),
             sort=watch.get("sort", "newlyListed"),
             category_ids=watch.get("category_ids"),
@@ -1796,8 +1937,8 @@ def scan_watch_auctions(client, conn, watch, cfg, baseline, pricer=None) -> tupl
     filters.append("deliveryCountry:GB")
 
     try:
-        raw = client.search(
-            watch["query"], filters,
+        raw = ebay_search(
+            client, watch["query"], filters,
             limit=watch.get("result_limit", 100),
             sort="endingSoonest",
             category_ids=watch.get("category_ids"),
@@ -2142,9 +2283,12 @@ def process_records(conn, watch, cfg, records, baseline, source, *, pricer=None,
             # The same rule the market sample uses: under a quarter of the
             # going rate is a different thing (a strap, a case, a cable), not
             # a 90%-off bargain. A shop with fixed, tested stock never prices
-            # the real item there. eBay keeps its "check carefully" flag
-            # instead, because a private seller occasionally does.
-            if not from_ebay and rec["total"] < avg * MARKET_FAR_LOW:
+            # the real item there, and on eBay it is nearly always a part: a
+            # cookbook in "air fryers", or a keyboard "for ThinkPad T14" that
+            # reads as a T14 and is priced against the whole laptop. Only an
+            # auction keeps its "check carefully" flag instead, because a bid
+            # is not yet a final price.
+            if source != "eBay auction" and rec["total"] < avg * MARKET_FAR_LOW:
                 not_same += 1
                 continue
             discount = round((1 - rec["total"] / avg) * 100, 1)
@@ -2369,7 +2513,7 @@ def feed_min_discount(cfg: dict) -> float:
 
 def drop_mismatched(conn, cfg) -> int:
     """
-    Retire saved shop and feed listings that the current rules would not keep:
+    Retire saved listings that the current rules would not keep:
     ones that don't name what their watch searches for, and ones priced under
     a quarter of their market average. Clears out what earlier versions let
     through without waiting a week for it to expire.
@@ -2382,7 +2526,17 @@ def drop_mismatched(conn, cfg) -> int:
         "SELECT item_id, watch, source, title, specs, total, baseline, discount_pct "
         "FROM items WHERE is_live=1"
     ).fetchall():
-        if (row["source"] or "eBay").startswith("eBay") or str(row["item_id"]).startswith("demo-"):
+        if str(row["item_id"]).startswith("demo-"):
+            continue
+        if (row["source"] or "eBay").startswith("eBay"):
+            # eBay rows are only re-judged when a search returns them again,
+            # so one saved before a rule existed would sit there for a week.
+            watch = watches.get(row["watch"]) or {}
+            excludes = global_excludes(cfg) + list(watch.get("exclude_terms") or [])
+            if title_blocked(row["title"] or "", excludes) or (
+                    row["source"] != "eBay auction" and row["baseline"]
+                    and row["total"] < row["baseline"] * MARKET_FAR_LOW):
+                gone.append((row["item_id"],))
             continue
         if row["source"] in FEED_SOURCE_LABELS and (
                 not row["baseline"] or (row["discount_pct"] or 0) < feed_min):
@@ -2848,41 +3002,41 @@ def _w(name, group, query, baseline_query, max_price, min_discount=40, *,
 WATCH_CATALOGUE = [
     # ---- Laptops ---------------------------------------------------------- #
     _w("Laptops - any brand", "Laptops",
-       "laptop i5 OR i7 OR ryzen OR ultrabook", "laptop i5 8gb ssd", 130, 45,
-       min_price=30, quality="strict",
+       "laptop i5 OR laptop i7 OR laptop ryzen OR ultrabook laptop", "laptop i5 8gb ssd", 130, 45,
+       min_price=30,
        require=["laptop"],
        exclude=JUNK["computing"] + ["celeron", "pentium", "atom", "chromebook",
                                     "emmc", "windows 7", "vista", "netbook"],
-       note="Broad sweep. Strict mode because cheap laptops are usually cheap for a reason."),
+       note="Broad sweep. Cheap laptops are usually cheap for a reason - read the listing."),
     _w("MacBook (Apple)", "Laptops",
        "macbook", "macbook pro 13 i5", 200, 40,
-       min_price=30, quality="strict",
+       min_price=30,
        require=["macbook"],
        exclude=JUNK["computing"] + ["a1181", "2008", "2009", "2010", "2011",
                                     "core 2 duo", "skin", "cover", "hub"],
        note="Pre-2012 models are e-waste - excluded by year."),
     _w("ThinkPad", "Laptops",
-       "thinkpad t480 OR t490 OR x1 carbon OR t14", "thinkpad t480 i5 16gb", 150, 40,
-       min_price=30, quality="strict",
+       "thinkpad t480 OR thinkpad t490 OR thinkpad x1 carbon OR thinkpad t14", "thinkpad t480 i5 16gb", 150, 40,
+       min_price=30,
        require=["thinkpad"],
        exclude=JUNK["computing"] + ["t400", "t410", "t420", "t430", "x220", "x230"],
        note="Best value-to-reliability ratio in used laptops."),
     _w("Dell business laptops", "Laptops",
-       "dell latitude OR precision OR xps laptop", "dell latitude 7490 i5", 140, 40,
-       min_price=30, quality="strict",
+       "dell latitude OR dell precision OR dell xps", "dell latitude 7490 i5", 140, 40,
+       min_price=30,
        require=["dell"],
        exclude=JUNK["computing"] + ["celeron", "e6410", "e6420", "e6430"],
        note=""),
     _w("Gaming laptops", "Laptops",
-       "gaming laptop gtx OR rtx", "gaming laptop rtx 3060", 320, 40,
-       enabled=False, min_price=80, quality="strict",
+       "gaming laptop gtx OR gaming laptop rtx", "gaming laptop rtx 3060", 320, 40,
+       enabled=False, min_price=80,
        require=["laptop"],
        exclude=JUNK["computing"] + ["gtx 950", "gtx 960", "gtx 1050"],
        note="Off by default - these rarely go cheap and often run hot."),
 
     # ---- Audio ------------------------------------------------------------ #
     _w("Headphones - premium", "Audio",
-       "sony wh-1000xm4 OR wh-1000xm5 OR bose quietcomfort OR sennheiser momentum",
+       "sony wh-1000xm4 OR sony wh-1000xm5 OR bose quietcomfort OR sennheiser momentum",
        "sony wh-1000xm4", 95, 45,
        exclude=JUNK["audio"], note=""),
     _w("Earbuds", "Audio",
@@ -2891,60 +3045,60 @@ WATCH_CATALOGUE = [
                                 "one earbud", "charging case only"],
        note="Single-bud listings are the main trap here - excluded."),
     _w("Hi-fi separates", "Audio",
-       "integrated amplifier OR av receiver OR cd player hifi",
+       "integrated amplifier OR av receiver OR hifi cd player",
        "denon OR marantz integrated amplifier", 120, 45,
        enabled=False, min_price=25,
        exclude=JUNK["audio"] + ["remote only", "speaker only", "no remote"],
        note="Off by default - heavy, usually collection only."),
     _w("Speakers - portable & smart", "Audio",
-       "sonos OR jbl charge OR ue boom OR bose soundlink", "sonos one", 85, 45,
+       "sonos speaker OR jbl charge OR ue boom OR bose soundlink", "sonos one", 85, 45,
        exclude=JUNK["audio"] + ["grille only", "mount", "bracket"], note=""),
 
     # ---- Storage ---------------------------------------------------------- #
     _w("SSDs", "Storage",
-       "samsung 970 OR 980 OR 990 evo OR crucial mx500 OR wd black sn770 ssd",
+       "samsung 970 evo OR samsung 980 ssd OR samsung 990 ssd OR crucial mx500 OR wd black sn770",
        "samsung 980 1tb nvme", 55, 40,
        min_price=10, conditions=["USED", "NEW", "SELLER_REFURBISHED"],
        require=["ssd"],
        exclude=JUNK["storage"] + ["128gb", "120gb", "240gb", "256gb"],
        note="Sub-500GB excluded - not worth the postage."),
     _w("Hard drives - desktop & NAS", "Storage",
-       "wd red OR seagate ironwolf OR toshiba n300 hard drive",
+       "wd red hard drive OR seagate ironwolf OR toshiba n300",
        "wd red 4tb nas hard drive", 70, 40,
        min_price=10, require=["tb"],
        exclude=JUNK["storage"] + ["500gb", "1tb", "green"],
        note="4TB+ only. Always check SMART power-on hours when it arrives."),
     _w("NAS & external drives", "Storage",
-       "synology OR qnap nas OR external hard drive 4tb", "synology ds220+", 140, 40,
+       "synology nas OR qnap nas OR external hard drive 4tb", "synology ds220+", 140, 40,
        min_price=20,
        exclude=JUNK["storage"] + ["ds115", "ds116", "no psu"],
        note=""),
     _w("Memory & RAM", "Storage",
-       "ddr4 16gb OR 32gb desktop OR sodimm memory", "ddr4 16gb 3200 desktop ram", 40, 40,
+       "ddr4 16gb OR ddr4 32gb", "ddr4 16gb 3200 desktop ram", 40, 40,
        enabled=False, min_price=8, conditions=["USED", "NEW"],
        require=["ddr4"], exclude=["ddr3", "ddr2", "server", "ecc reg", "rdimm"],
        note="Off by default - cheap enough new that real bargains are rare."),
 
     # ---- PC components ---------------------------------------------------- #
     _w("Graphics cards", "PC components",
-       "rtx 3060 OR rtx 3070 OR rtx 4060 OR rx 6700 graphics card",
+       "rtx 3060 OR rtx 3070 OR rtx 4060 OR rx 6700",
        "rtx 3060 12gb graphics card", 170, 40,
-       min_price=40, quality="strict",
+       min_price=40,
        exclude=_junk("computing", "fan") + ["gtx 1050", "gtx 1060", "gt 710", "gt 1030",
                                     "mining", "mined", "no fans"],
-       note="Strict mode - ex-mining cards are the classic trap."),
+       note="Ex-mining cards are the classic trap - set Condition to Strict if that worries you."),
     _w("Mini PCs & SFF desktops", "PC components",
        "optiplex micro OR thinkcentre tiny OR intel nuc OR prodesk mini",
        "optiplex 5060 micro i5", 110, 40,
-       min_price=25, quality="strict",
+       min_price=25,
        exclude=JUNK["computing"] + ["barebones", "celeron"],
        note="Excellent little home-server and media-box candidates."),
 
     # ---- Displays & peripherals ------------------------------------------- #
     _w("Monitors", "Displays",
-       "27 inch monitor 1440p OR ultrawide monitor OR 4k monitor",
+       "27 inch 1440p monitor OR ultrawide monitor OR 4k monitor",
        "dell 27 inch 1440p monitor", 90, 45,
-       min_price=25, quality="strict",
+       min_price=25,
        exclude=_junk("computing", "screen", "lcd", "stand") + ["dead pixel", "dead pixels", "backlight bleed",
                                     "burn in", "burn-in", "no stand"],
        note="Postage is the killer here - watch for collection-only."),
@@ -2958,13 +3112,13 @@ WATCH_CATALOGUE = [
     # ---- Phones & tablets ------------------------------------------------- #
     _w("iPads & tablets", "Phones & tablets",
        "ipad OR galaxy tab", "ipad air 64gb wifi", 120, 40,
-       min_price=25, quality="strict",
+       min_price=25,
        exclude=JUNK["computing"] + ["case", "folio", "screen protector",
                                     "stylus", "pencil", "ipad 2", "ipad 3", "ipad 4"],
        note="iCloud-locked units are caught by the global blocklist."),
     _w("Phones", "Phones & tablets",
        "iphone 12 OR iphone 13 OR pixel 7 OR galaxy s22", "iphone 12 128gb unlocked",
-       180, 40, enabled=False, min_price=40, quality="strict",
+       180, 40, enabled=False, min_price=40,
        exclude=JUNK["computing"] + ["case", "cover", "screen protector", "cracked back",
                                     "network locked", "on ee", "on o2", "on vodafone"],
        note="Off by default - highest scam rate of any category. Turn on if you want it."),
@@ -2983,37 +3137,37 @@ WATCH_CATALOGUE = [
 
     # ---- Tools ------------------------------------------------------------ #
     _w("Cordless power tools", "Tools",
-       "makita OR dewalt OR bosch professional cordless drill OR multi tool",
+       "makita cordless drill OR dewalt cordless drill OR bosch professional cordless drill OR makita multi tool OR dewalt multi tool",
        "makita 18v combi drill", 70, 45,
        min_price=15, conditions=["USED", "NEW", "SELLER_REFURBISHED"],
        exclude=["battery only", "charger only", "case only", "toy", "kids",
                 "empty case", "bag only", "clone", "replica"],
        note="Body-only listings are genuine bargains if you already have batteries."),
     _w("Hand & garden tools", "Tools",
-       "makita OR bosch hedge trimmer OR mitre saw OR planer", "bosch mitre saw", 80, 45,
+       "makita hedge trimmer OR bosch hedge trimmer OR mitre saw OR electric planer", "bosch mitre saw", 80, 45,
        enabled=False, min_price=15,
        exclude=["blade only", "blades only", "handle only"],
        note="Off by default."),
 
     # ---- Cameras & other tech --------------------------------------------- #
     _w("Cameras & lenses", "Cameras",
-       "canon eos OR nikon dslr OR sony alpha camera", "canon eos 750d body", 130, 45,
-       enabled=False, min_price=30, quality="strict",
+       "canon eos OR nikon dslr OR sony alpha", "canon eos 750d body", 130, 45,
+       enabled=False, min_price=30,
        exclude=["lens cap", "strap", "bag only", "battery only", "body cap",
                 "fungus", "haze", "scratched glass", "shutter fault"],
        note="Off by default - shutter count matters more than price."),
     _w("Retro & handheld gaming", "Cameras",
        "steam deck OR nintendo switch OR retro console", "nintendo switch console", 140, 40,
-       enabled=False, min_price=25, quality="strict",
+       enabled=False, min_price=25,
        exclude=["joy con only", "joy-con only", "dock only", "game only",
                 "drift", "joycon drift", "no charger"],
        note="Off by default. Joy-Con drift is the thing to watch for."),
 
     # ---- added in 2.1 ----------------------------------------------------- #
     _w("Surface & 2-in-1s", "Laptops",
-       "microsoft surface pro OR surface laptop OR yoga 2-in-1",
+       "microsoft surface pro OR surface laptop OR lenovo yoga",
        "microsoft surface pro 7 i5", 160, 40,
-       enabled=False, min_price=40, quality="strict",
+       enabled=False, min_price=40,
        exclude=JUNK["computing"] + ["type cover only", "pen only", "surface rt",
                                     "surface 2", "surface 3"],
        note="Off by default - Surface RT models are useless, excluded by name."),
@@ -3034,74 +3188,74 @@ WATCH_CATALOGUE = [
        enabled=False, min_price=15, exclude=JUNK["audio"],
        note="Off by default - a niche, but bargains are common."),
     _w("CPUs", "PC components",
-       "intel i5 OR i7 cpu OR ryzen 5 OR ryzen 7 processor", "ryzen 5 5600 cpu", 85, 40,
+       "intel i5 cpu OR intel i7 cpu OR ryzen 5 processor OR ryzen 7 processor", "ryzen 5 5600 cpu", 85, 40,
        min_price=15, conditions=["USED", "NEW"],
        exclude=JUNK["computing"] + ["cooler only", "fan only", "bent pins",
                                     "no pins", "delidded", "engineering sample"],
        note="Bent pins are the classic write-off - excluded by name."),
     _w("Desktop PCs", "PC components",
-       "gaming pc OR desktop computer i5 OR i7 tower", "gaming pc i5 gtx", 220, 40,
-       enabled=False, min_price=50, quality="strict",
+       "gaming pc OR desktop pc i5 OR desktop pc i7", "gaming pc i5 gtx", 220, 40,
+       enabled=False, min_price=50,
        exclude=JUNK["computing"] + ["case only", "no gpu", "no ram", "no hdd",
                                     "office pc", "celeron", "pentium"],
        note="Off by default - postage on a tower usually kills the deal."),
     _w("TVs", "Displays",
-       "43 inch OR 50 inch OR 55 inch smart tv oled OR qled", "50 inch 4k smart tv",
-       200, 50, enabled=False, min_price=50, quality="strict",
+       "43 inch smart tv OR 50 inch smart tv OR 55 inch smart tv OR oled tv OR qled tv", "50 inch 4k smart tv",
+       200, 50, enabled=False, min_price=50,
        exclude=_junk("computing", "screen", "lcd", "stand") + ["stand only", "remote only", "cracked screen",
                                     "lines on screen", "no picture", "for parts"],
        note="Off by default - almost always collection only, and screens crack in transit."),
     _w("Projectors", "Displays",
        "epson projector OR benq projector OR portable projector", "epson full hd projector",
-       120, 45, enabled=False, min_price=25, quality="strict",
+       120, 45, enabled=False, min_price=25,
        exclude=JUNK["computing"] + ["lamp only", "bulb only", "no lamp", "low lamp",
                                     "lamp hours", "800x600", "svga"],
        note="Off by default. Lamp hours matter more than price - always ask."),
     _w("Smartwatches & fitness", "Phones & tablets",
        "apple watch OR garmin OR fitbit sense", "apple watch series 6", 110, 40,
-       min_price=20, quality="strict",
+       min_price=20,
        exclude=JUNK["computing"] + ["strap only", "band only", "charger only",
                                     "screen protector", "case only", "icloud"],
        note="Strap-only listings are the main noise here."),
     _w("E-readers", "Phones & tablets",
        "kindle paperwhite OR kobo clara OR onyx boox", "kindle paperwhite", 55, 40,
-       min_price=12, quality="strict",
+       min_price=12,
        exclude=JUNK["computing"] + ["cover only", "case only", "screen protector",
                                     "ads", "special offers", "registered"],
        note="Watch for accounts still registered to the seller."),
     _w("Raspberry Pi & SBCs", "PC components",
-       "raspberry pi 4 OR pi 5 OR orange pi OR odroid", "raspberry pi 4 4gb", 55, 40,
+       "raspberry pi 4 OR raspberry pi 5 OR orange pi OR odroid", "raspberry pi 4 4gb", 55, 40,
        min_price=10, conditions=["USED", "NEW"],
        exclude=JUNK["computing"] + ["case only", "heatsink only", "zero w",
                                     "pi 2", "pi 3", "hat only"],
        note="Great for a home server. Pi 4 4GB+ is the sweet spot."),
     _w("Servers & homelab", "PC components",
        "dell poweredge OR hp proliant OR mini server", "dell poweredge t30", 160, 45,
-       enabled=False, min_price=40, quality="strict",
+       enabled=False, min_price=40,
        exclude=JUNK["computing"] + ["rails only", "caddy only", "no drives",
                                     "chassis only", "no ram"],
        note="Off by default - loud, power-hungry, but very cheap for the specs."),
     _w("Dashcams & action cams", "Cameras",
        "gopro hero OR nextbase dashcam OR insta360", "gopro hero 9", 95, 45,
-       min_price=20, quality="strict",
+       min_price=20,
        exclude=["mount only", "case only", "battery only", "housing only",
                 "no battery", "screen only", "fake", "copy"],
        note="Handy for the Polo. Check the battery holds charge."),
     _w("Drones", "Cameras",
        "dji mini OR dji mavic OR drone with camera", "dji mini 2", 180, 45,
-       enabled=False, min_price=40, quality="strict",
+       enabled=False, min_price=40,
        exclude=["propellers only", "props only", "battery only", "controller only",
                 "case only", "toy", "crashed", "no controller"],
        note="Off by default. Crashed units are common - excluded by name."),
     _w("Robot vacuums", "Home tech",
-       "roborock OR dyson OR shark robot vacuum", "roborock s5 max", 110, 45,
-       min_price=25, quality="strict",
+       "roborock OR dyson robot vacuum OR shark robot vacuum", "roborock s5 max", 110, 45,
+       min_price=25,
        exclude=["brush only", "filter only", "dock only", "no dock", "no charger",
                 "battery only", "spares"],
        note="Batteries and brushes are cheap to replace; docks are not."),
     _w("Coffee machines", "Home tech",
        "sage barista OR gaggia classic OR delonghi espresso", "gaggia classic pro",
-       130, 45, enabled=False, min_price=30, quality="strict",
+       130, 45, enabled=False, min_price=30,
        exclude=["portafilter only", "basket only", "descale", "limescale",
                 "leaking", "no pressure", "spares"],
        note="Off by default. Gaggia Classics are endlessly repairable - a good punt."),
@@ -3126,9 +3280,9 @@ WATCH_CATALOGUE = [
 
     # ---- added in 2.4: beyond tech ---------------------------------------- #
     _w("Consoles - PS5, Xbox, Switch", "Games & media",
-       "ps5 console OR playstation 5 OR xbox series x OR nintendo switch oled console",
+       "ps5 console OR playstation 5 console OR xbox series x OR nintendo switch oled",
        "ps5 console disc edition", 220, 40,
-       min_price=60, quality="strict",
+       min_price=60,
        exclude=["controller only", "game only", "box only", "skin", "stand", "no controller",
                 "no power supply", "banned", "disc drive fault", "hdmi fault", "no hdmi"],
        note="Banned or HDMI-faulty consoles are the trap - excluded by name."),
@@ -3159,8 +3313,8 @@ WATCH_CATALOGUE = [
        note="Off by default. Always ask if it's complete."),
 
     _w("Vacuums - Dyson & Shark", "Home & garden",
-       "dyson v8 OR v10 OR v11 OR v15 OR shark cordless vacuum", "dyson v11 cordless vacuum", 120, 45,
-       min_price=25, quality="strict",
+       "dyson v8 OR dyson v10 OR dyson v11 OR dyson v15 OR shark cordless vacuum", "dyson v11 cordless vacuum", 120, 45,
+       min_price=25,
        exclude=["battery only", "head only", "filter only", "tool only", "attachment",
                 "no battery", "spares", "wand only", "motorhead only", "dock only"],
        note="Batteries die - a working claim matters more here than most."),
@@ -3172,18 +3326,18 @@ WATCH_CATALOGUE = [
        note=""),
     _w("Stand mixers & coffee grinders", "Home & garden",
        "kitchenaid mixer OR kenwood chef OR sage grinder OR baratza", "kitchenaid artisan mixer", 150, 45,
-       min_price=30, quality="strict",
+       min_price=30,
        exclude=["bowl only", "attachment only", "beater", "cover only", "spares", "hook only"],
        note=""),
     _w("Pressure washers & mowers", "Home & garden",
-       "karcher OR nilfisk pressure washer OR cordless lawnmower OR robot mower",
+       "karcher pressure washer OR nilfisk pressure washer OR cordless lawnmower OR robot mower",
        "karcher k4 pressure washer", 90, 45,
        min_price=20,
        exclude=["hose only", "lance only", "nozzle only", "no motor", "blade only", "spares",
                 "grass box only", "battery only", "charger only"],
        note="Often collection only - check before getting excited."),
     _w("Heaters & dehumidifiers", "Home & garden",
-       "meaco dehumidifier OR dehumidifier 12l OR 20l OR oil filled radiator OR dyson hot cool",
+       "meaco dehumidifier OR dehumidifier 12l OR dehumidifier 20l OR oil filled radiator OR dyson hot cool",
        "meaco dehumidifier 12l", 70, 45,
        min_price=15,
        exclude=["filter only", "remote only", "tank only", "spares"],
@@ -3198,7 +3352,7 @@ WATCH_CATALOGUE = [
 
     _w("Bikes", "Sport & outdoors",
        "hybrid bike OR mountain bike OR gravel bike OR road bike", "specialized sirrus hybrid bike", 250, 45,
-       enabled=False, min_price=60, quality="strict",
+       enabled=False, min_price=60,
        exclude=["frame only", "frameset", "wheel only", "wheels", "forks", "saddle", "pedals",
                 "helmet", "stand", "rack", "kids", "childs", "child's", "balance bike",
                 "20 inch", "24 inch", "12 inch", "16 inch"],
@@ -3206,7 +3360,7 @@ WATCH_CATALOGUE = [
     _w("E-scooters & e-bikes", "Sport & outdoors",
        "xiaomi electric scooter OR pure electric scooter OR e-bike OR electric bike",
        "xiaomi electric scooter pro", 250, 45,
-       enabled=False, min_price=60, quality="strict",
+       enabled=False, min_price=60,
        exclude=["battery only", "charger only", "tyre", "tube", "spares", "no battery",
                 "kids", "toy", "hoverboard"],
        note="Off by default - e-scooters are still not legal on UK public roads, and battery health is unknowable from a listing."),
@@ -3225,22 +3379,22 @@ WATCH_CATALOGUE = [
                 "rain cover only", "spares"],
        note=""),
     _w("Golf clubs", "Sport & outdoors",
-       "taylormade OR callaway OR ping driver OR irons set", "taylormade driver", 120, 45,
+       "taylormade driver OR callaway driver OR ping driver OR golf irons set", "taylormade driver", 120, 45,
        enabled=False, min_price=25,
        exclude=["headcover", "head cover only", "grip", "grips", "shaft only", "single iron",
                 "cover only", "left handed", "junior"],
        note="Off by default. Left-handed excluded - flip that in Specs & words if you are."),
 
     _w("Guitars", "Music",
-       "fender OR gibson OR epiphone OR yamaha OR squier guitar", "fender player stratocaster", 200, 45,
-       enabled=False, min_price=40, quality="strict",
+       "fender guitar OR gibson guitar OR epiphone guitar OR yamaha guitar OR squier guitar", "fender player stratocaster", 200, 45,
+       enabled=False, min_price=40,
        exclude=["strap", "strings", "case only", "gig bag only", "pickup only", "neck only",
                 "body only", "pedal", "toy", "3/4 size", "1/2 size", "junior"],
        note="Off by default. A guitar with a twisted neck is firewood - ask about the neck and action."),
     _w("Keyboards & pianos", "Music",
        "digital piano OR yamaha keyboard OR casio keyboard OR roland keyboard",
        "yamaha p45 digital piano", 200, 45,
-       enabled=False, min_price=30, quality="strict",
+       enabled=False, min_price=30,
        exclude=["stand only", "pedal only", "cover only", "adapter only", "toy", "kids",
                 "keys only", "dead keys", "sticky keys"],
        note="Off by default - heavy, usually collection."),
@@ -3252,27 +3406,27 @@ WATCH_CATALOGUE = [
        note="Off by default."),
 
     _w("Watches - Seiko, Casio, Tissot", "Watches & fashion",
-       "seiko OR casio g-shock OR tissot OR citizen watch", "seiko 5 automatic", 90, 45,
-       min_price=15, quality="strict",
+       "seiko watch OR casio g-shock OR tissot watch OR citizen watch", "seiko 5 automatic", 90, 45,
+       min_price=15,
        exclude=["strap only", "bracelet only", "band only", "link", "links", "box only",
                 "bezel only", "dial only", "movement only", "replica", "homage", "fake",
                 "not running", "needs battery", "needs service", "parts", "mod"],
        note="Replicas and 'homages' are everywhere - excluded by name, but look at the photos."),
     _w("Trainers", "Watches & fashion",
-       "nike OR adidas OR new balance trainers uk 9", "new balance 574 uk 9", 45, 45,
+       "nike trainers uk 9 OR adidas trainers uk 9 OR new balance trainers uk 9", "new balance 574 uk 9", 45, 45,
        enabled=False, min_price=10, conditions=["USED", "NEW"],
        exclude=["laces", "insoles", "box only", "kids", "junior", "infant", "replica", "rep",
                 "reps", "unauthorised", "custom"],
        note="Off by default, and 'uk 9' is baked into the query - change it to your size in Specs & words."),
     _w("Sunglasses", "Watches & fashion",
-       "ray-ban OR oakley sunglasses", "ray-ban wayfarer", 50, 45,
+       "ray-ban sunglasses OR oakley sunglasses", "ray-ban wayfarer", 50, 45,
        enabled=False, min_price=10,
        exclude=["case only", "lenses only", "replacement lenses", "arm only", "replica",
                 "fake", "style", "inspired"],
        note="Off by default - the replica rate is the highest of anything in here."),
 
     _w("Pokemon & trading cards", "Collectables",
-       "pokemon booster box OR elite trainer box OR pokemon cards sealed",
+       "pokemon booster box OR pokemon elite trainer box OR pokemon cards sealed",
        "pokemon elite trainer box", 60, 40,
        enabled=False, min_price=10, conditions=["NEW"],
        exclude=["proxy", "custom", "fake", "reprint", "bulk", "random", "mystery", "opened",
@@ -3318,6 +3472,7 @@ STARTER_CONFIG = {
     "market_sources": dict(DEFAULT_CONFIG["market_sources"]),
     "market_min_sample": 5,
     "sites": dict(DEFAULT_CONFIG["sites"]),
+    "catalogue_version": CATALOGUE_VERSION,
     "watches": WATCH_CATALOGUE,
 }
 

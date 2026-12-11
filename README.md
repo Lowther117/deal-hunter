@@ -260,7 +260,8 @@ The hunt applies the same two rules to what the shops and feeds return. A result
 doesn't name what the watch searches for is dropped ("not what was searched for" in
 the Activity log), and so is one priced under a quarter of the market average ("priced
 too far under market to be the item") — that is a strap, a case or a cable, not a
-bargain. eBay listings keep the **check carefully** flag instead. A listing belongs
+bargain. Only eBay auctions (a bid is not a final price) keep the **check carefully**
+flag instead. A listing belongs
 to the first watch that finds it; a second watch matching it no longer rewrites its
 market price.
 
@@ -377,6 +378,20 @@ the table beside eBay's, judged and scored identically.
   got through. It now sends eBay's numbered `conditionIds`, and a short list of
   "made for it" phrases (*case for*, *charger for*, *compatible with*…) is applied
   to every watch.
+
+  2.9.1 fixed the bigger fault. Watches are written `thinkpad t480 OR thinkpad t490`.
+  eBay's website reads OR; its API does not — it looked for listings containing
+  every word, "or" included, and returned nothing for every watch with an OR in it
+  (all but one). The app now sends alternatives in the API's own form,
+  `(thinkpad t480, thinkpad t490)`. **Each alternative has to stand on its own**:
+  `thinkpad t480 OR t490 OR t14` searches for anything called "t14", which is
+  mostly car parts. The shipped watches were rewritten that way and an existing
+  install's untouched watches are updated on first start; a query you have edited
+  is left alone, so check yours. The 31 watches that shipped as Strict now ship as
+  Balanced, and are moved once on upgrade: Strict was there to keep out the flood
+  of parts listings the broken condition filter let in, and with that fixed it
+  threw away every ordinary Used listing that did not say "tested" in its title.
+  Set any watch back to Strict on the Watches tab.
 - **eBay UK — auctions ending soon** — on by default, same API and keys. Shows only
   auctions closing within the next 12 hours, with the **current bid** rather than the
   start price, because an auction with three days left is priced at nothing and tells
@@ -599,6 +614,11 @@ reach it.
 ## Troubleshooting
 
 **"Could not get an eBay token (HTTP 401)"** — Sandbox keys. Use the Production keyset.
+
+**Nothing from eBay for one watch** — if you wrote its query yourself, make each
+side of every OR a complete search (`dyson v8 OR dyson v11`, not `dyson v8 OR v11`).
+The Activity log line `[eBay Buy It Now] 0 kept | 0 rejected…` with every figure at
+zero means eBay returned nothing at all for the query.
 
 **Nothing found** — caps too tight or the discount threshold too high. Loosen
 `Max £` first, then drop `Under mkt %` to 25. Then read the activity log:
