@@ -13,9 +13,14 @@ while ago, so the name has caught up. Nothing is lost in the change: see
 - **UK only, always** — no import duty, VAT handling or customs fees, ever
 - **Condition-aware** — broken, parts-only, iCloud-locked and "case only" listings
   never reach you
-- Scores every find against the **market average** — the average asking price of
-  comparable live listings pooled from eBay, CeX, Cash Converters, Cash Generator and
-  the refurbishers — and shows the **low and high** of that sample on every row
+- Scores a find against **live eBay listings of its own model** where the title names
+  one (a T480 against T480s, LEGO 11376 against 11376s), and otherwise against the
+  **market average** for the whole watch, pooled from eBay, CeX, Cash Converters,
+  Cash Generator and the refurbishers. The **low and high** of the sample are on
+  every row
+- **Price history**: what each listing's own price has done, the cheapest the same
+  model has been seen at, and how the model's market price has moved since the app
+  started tracking it
 - **68 watches across 17 categories** — tech, games, home, garden, sport, music, watches,
   collectables and the car — each switchable on or off from the app
 - **Twelve searchable sources that work today**: eBay Buy It Now, eBay Refurbished,
@@ -154,13 +159,29 @@ two scripts only arrange a Python, the dependencies and the signing around it.
 ## 3. Using it
 
 **Deals** — everything found, best discount first. Filter by category, by watch, by
-site, or search. Click any row to open that listing in your browser.
+site, or search. Click any row to open that listing in your browser. Under the
+market price each row says what it was compared with: the model's name (click it
+for eBay's page of what that model has actually **sold** for) or *whole watch*.
 
-**Feeds** — HotUKDeals posts and r/hardwareswapuk sales that match a watch. Kept
-apart from Deals on purpose: a HotUKDeals price is a new item from a shop, not the
-used market, and a Reddit post is a private person with no buyer protection.
-Everything that matches is shown, with the discount against the market average
-where there is one — the feed is for noticing, not gating.
+**Feeds** — HotUKDeals posts and r/hardwareswapuk sales that match a watch **and
+are under the market price** by at least 10% (`feed_min_discount_pct` in
+config.json). A post that is over market, or that has no market price to judge it
+by, is not shown; until 2.9 every matching post was. Kept apart from Deals on
+purpose: a HotUKDeals price is a new item from a shop, not the used market, and a
+Reddit post is a private person with no buyer protection. A post whose merchant is
+not in the UK (Amazon Germany, AliExpress and the like) is dropped.
+
+**Price history on a row** (both tabs):
+
+- under **Total**, *↓ £11 since 5 Dec* when the listing's own price has changed
+  since the app first saw it (hover for each price), and *lowest £50, 11 Dec* — the
+  cheapest the app has recorded another listing of the same model at, under the
+  same watch. A row that beats at least three earlier ones is tagged **lowest seen**.
+- under **Market price**, a small line: the model's market price each time it was
+  sampled. Hover for its low, high and dates.
+
+All of it is recorded by the app as it scans, so it starts empty and fills in. There
+is no history from before the app first saw a thing.
 
 **Watches** — every watch with a toggle, a price cap, a minimum discount and a
 condition setting. Changes save immediately. **Scan** runs just that one.
@@ -188,9 +209,31 @@ Phosphor → Dark → Light, and the choice is remembered in `config.json` as `t
 
 ### How the market price is worked out
 
-Every find is scored against one number per watch: the **market average**. The
-**Market avg** column shows it, with the **low – high** of the sample underneath;
-hover that range for how many listings it came from and which sources.
+There are two market prices, and the **Market price** column says which a row got.
+
+**The model's own price** (2.9, needs eBay API keys). An average for a whole watch
+is a blunt yardstick: next to the average of every "laptop i5" there is, a
+six-year-old model at its normal price looks like a bargain. So the app reads the
+model out of the title ("Lenovo T480", "RTX 3060 Ti", "LEGO 11376") and asks eBay
+for live Buy It Now listings of that one model — by eBay's own product id when the
+listing carries one, otherwise by brand, model and the words of the watch's query
+the listing matched. The sample is cleaned exactly as below (and must name the same
+model, with the same RAM and storage when enough of it says), then averaged the
+same way. The row shows the model's name under the price.
+
+- Each lookup is one eBay call from the same daily allowance. A scan makes at most
+  40 (`model_lookups_per_scan`), five per source per watch, best-looking finds
+  first. A sample is reused for 48 hours (`model_price_max_age_hours`), so the
+  first few scans do most of the asking.
+- A title that names no model (a guitar, a tent), or a model with fewer than five
+  clean comparables, falls back to the watch's average and says *whole watch*.
+- A find that passed on the watch's average and turns out to be ordinary for its
+  model is taken off the table.
+- `"model_pricing": false` in config.json switches all of this off.
+
+**The watch's average.** One number per watch, used when there is no model price.
+The **low – high** of the sample is underneath; hover it for how many listings it
+came from and which sources.
 
 1. **Sample.** The watch's *market baseline query* (the ordinary name for the thing,
    editable on the Watches tab) is searched on every source ticked under
@@ -227,8 +270,13 @@ is listed with no discount figure. The price is kept for 12 hours
 the next scan. The market sources are separate from **Where to search**: CeX can set
 the price without its stock filling the table, and the other way round.
 
-Two things to know. These are **asking** prices, not sold prices — sold
-data isn't available to an app like this. And shop prices (tested, warrantied) sit
+Two things to know. These are **asking** prices, not sold prices. eBay's Browse API,
+the one these keys are for, only returns live listings; sold prices are in a
+separate API (Marketplace Insights) that eBay only opens to approved business
+partners. Asking prices run above what things sell for, because the overpriced
+ones are the ones still listed. That is why the model name on a row is a link:
+it opens eBay's own sold-listings page for that model, which anyone can read in a
+browser. And shop prices (tested, warrantied) sit
 above private sales, so with shops in the pool the average runs a little higher than
 an eBay-only one would; untick them under Market price if you want it strict.
 
@@ -321,7 +369,14 @@ Two tiers, because sites genuinely differ:
 **Searchable** — the site has a machine-readable endpoint, so its listings appear in
 the table beside eBay's, judged and scored identically.
 
-- **eBay UK — Buy It Now** — official API, fully supported, on by default.
+- **eBay UK — Buy It Now** — official API, fully supported, on by default. Rows are
+  labelled *eBay Buy It Now* (plain *eBay* until 2.9). Before 2.9 the condition
+  filter the app sent was one eBay does not accept (`conditions` only knows NEW and
+  USED; the app also asked it for SELLER_REFURBISHED and the graded refurbished
+  names), so searches came back full of brand-new accessories and almost nothing
+  got through. It now sends eBay's numbered `conditionIds`, and a short list of
+  "made for it" phrases (*case for*, *charger for*, *compatible with*…) is applied
+  to every watch.
 - **eBay UK — auctions ending soon** — on by default, same API and keys. Shows only
   auctions closing within the next 12 hours, with the **current bid** rather than the
   start price, because an auction with three days left is priced at nothing and tells
@@ -556,6 +611,11 @@ A big *rejected on condition* number means the query is pulling in parts listing
 tighten it, or relax that watch from Strict to Balanced. A big *non-UK* number means
 the filter is doing its job.
 
+**A row says *whole watch* where a model price was expected** — either the title
+names no model, eBay had fewer than five clean listings of it, or the scan had used
+its 40 lookups; the next scans pick up the rest. The Activity log ends each scan
+with how many models were looked up.
+
 **"only N clean comparables (need 5) — not scoring against the market this time"** —
 across every market source there were too few fair comparisons. That watch's baseline
 query is too narrow or too odd; it should read like a title a normal seller would
@@ -575,7 +635,7 @@ next interval.
 
 **Rate limited / "Paused to stay inside eBay's daily allowance"** — eBay allows 5,000
 searches a day. Each watch costs about three per scan (the market price is kept for
-12 hours), so 39 watches on is roughly 120 a scan. The app counts every eBay call it
+12 hours), so 39 watches on is roughly 120 a scan, plus up to 40 model lookups. The app counts every eBay call it
 makes over a rolling 24 hours (the count survives closing the app) and Auto is built
 so it cannot reach the limit:
 
@@ -606,6 +666,7 @@ app.py                  entry point - window, CLI, self-test, crash net
 dealhunter/
   core.py               the engine: search, condition judging, scoring, storage
   sources.py            Cash Converters, the Shopify and WooCommerce shops, HotUKDeals, Reddit
+  pricing.py            the model's own market price, and price history
   sites.py              the curated quick-link list for other sites (CeX search itself is in core.py)
   server.py             local HTTP server and JSON API
   ui.py                 the interface, one self-contained page

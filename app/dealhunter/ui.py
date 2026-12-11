@@ -36,6 +36,10 @@ _PAGE = r"""<!DOCTYPE html>
     background: rgba(201,140,255,.055); border-color: rgba(201,140,255,.22);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   }
+  /* the rule above is more specific than .chip[aria-pressed], which left the
+     chosen chip as dark text on dark glass */
+  :root[data-theme="glass"] button.chip[aria-pressed="true"]:not(.primary):not(.tab) {
+    background: var(--accent); border-color: var(--accent); }
   :root[data-theme="glass"] h1 { text-shadow: 0 0 14px rgba(199,155,255,0.45); }
   :root[data-theme="dark"] {
     color-scheme: dark;
@@ -167,6 +171,12 @@ _PAGE = r"""<!DOCTYPE html>
           padding: 15px 17px; box-shadow: var(--shadow); margin-bottom: 12px; }
   .card h3 { margin: 0 0 3px; font-size: 14px; font-weight: 600; }
   .card .cap { color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+  .charts[hidden] { display: none; }
+  .drop { color: var(--good); } .rise { color: var(--warn); }
+  a.model { color: var(--dim); text-decoration: none; cursor: pointer; }
+  a.model:hover { color: var(--accent); text-decoration: underline; }
+  .mini { display: block; margin: 3px 0 0 auto; }
+  .flag.good { border-color: var(--good); color: var(--good); }
   .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 12px; margin-top: 22px; }
   .empty { padding: 44px 20px; text-align: center; color: var(--dim); }
 
@@ -246,10 +256,12 @@ _PAGE = r"""<!DOCTYPE html>
   <section id="panel-deals">
     <div class="card" id="feedNote" hidden>
       <h3>Deal feeds</h3>
-      <div class="cap">HotUKDeals posts and r/hardwareswapuk sales that match a watch. These are not
-        the used market: a HotUKDeals price is a new item from a shop, and a Reddit post is a private
-        person with no buyer protection. Everything matching is shown — the discount figure, where
-        there is one, is against the market average. Which feeds run is set under Settings.</div>
+      <div class="cap">HotUKDeals posts and r/hardwareswapuk sales that match a watch and are
+        priced under the market — against live eBay listings of the same model where that can be
+        found, otherwise against the watch's average. Posts that are not under market, or that have
+        no market price to judge by, are left out. A HotUKDeals price is a new item from a shop; a
+        Reddit post is a private person with no buyer protection. Which feeds run is set under
+        Settings.</div>
     </div>
     <div class="tiles" id="tiles"></div>
     <div class="controls">
@@ -312,8 +324,9 @@ _PAGE = r"""<!DOCTYPE html>
 
     <div class="card">
       <h3>Market price</h3>
-      <div class="cap">What every find is scored against: the <strong>average</strong> asking price of
-        comparable listings, pooled from the sources ticked here, shown with the <strong>low</strong>
+      <div class="cap">What a find is scored against when there is no like-for-like price for its
+        own model: the <strong>average</strong> asking price of
+        comparable listings for the whole watch, pooled from the sources ticked here, shown with the <strong>low</strong>
         and <strong>high</strong> of that sample. These are separate from the switches above — a
         source can set the market price without its stock appearing in the table. eBay only counts
         once API keys are saved. Changing this re-samples every price on the next scan.</div>
@@ -373,10 +386,11 @@ _PAGE = r"""<!DOCTYPE html>
   <footer>
     <strong>UK only.</strong> Every listing is located in Great Britain and ships within it,
     so no import duty, VAT handling or customs fees apply. Prices are item + postage.
-    "Under market" compares against the average asking price of comparable live listings
-    across eBay and the shops (far-off prices and the top and bottom tenth left out), with the
-    low and high of that sample under it. Asking prices, not sold prices. Sanity-check anything
-    before buying.
+    "Under market" compares against the average asking price of live listings (far-off prices
+    and the top and bottom tenth left out), with the low and high of that sample under it: live
+    eBay listings of the same model where the row names one, otherwise everything comparable
+    across eBay and the shops for the whole watch. Asking prices, not sold prices — the model
+    name on a row opens eBay's sold listings for it. Sanity-check anything before buying.
   </footer>
 </div>
 
@@ -460,9 +474,12 @@ function tiles() {
 }
 
 function chips() {
-  const groups = ["all"].concat(Object.keys(DATA.groups || {}));
+  const here = DATA.items.filter(i => isFeed(i) === (activeTab === "feeds"));
+  const count = g => g === "all" ? here.length : here.filter(i => (i.grp || "Other") === g).length;
+  // only the categories with something on this tab
+  const groups = ["all"].concat(Object.keys(DATA.groups || {}).filter(g => count(g) || g === activeGroup));
   $("groupChips").innerHTML = groups.map(g => {
-    const n = g === "all" ? DATA.items.length : DATA.items.filter(i => (i.grp || "Other") === g).length;
+    const n = count(g);
     return `<button class="chip" data-g="${esc(g)}" aria-pressed="${g === activeGroup}">` +
            `${g === "all" ? "Everything" : esc(g)}<span class="count">${n}</span></button>`;
   }).join("");
@@ -474,7 +491,7 @@ function chips() {
   $("watchSel").innerHTML = `<option value="all">All watches${activeGroup === "all" ? "" : " in " + esc(activeGroup)}</option>` +
     inGroup.map(w => `<option value="${esc(w)}"${w === activeWatch ? " selected" : ""}>${esc(w)}</option>`).join("");
 
-  const sources = Array.from(new Set(DATA.items.filter(i => isFeed(i) === (activeTab === "feeds")).map(i => i.source || "eBay"))).sort();
+  const sources = Array.from(new Set(DATA.items.filter(i => isFeed(i) === (activeTab === "feeds")).map(i => i.source || "eBay Buy It Now"))).sort();
   $("srcSel").innerHTML = `<option value="all">All sites</option>` +
     sources.map(s => `<option value="${esc(s)}"${s === activeSource ? " selected" : ""}>${esc(s)}</option>`).join("");
   $("srcSel").hidden = sources.length < 2;
@@ -488,7 +505,7 @@ function visibleRows() {
     if (isFeed(i) !== (activeTab === "feeds")) return false;
     if (activeGroup !== "all" && (i.grp || "Other") !== activeGroup) return false;
     if (activeWatch !== "all" && i.watch !== activeWatch) return false;
-    if (activeSource !== "all" && (i.source || "eBay") !== activeSource) return false;
+    if (activeSource !== "all" && (i.source || "eBay Buy It Now") !== activeSource) return false;
     if (onlyWorking && i.quality !== "working") return false;
     if (!q) return true;
     return (i.title + " " + i.seller_name + " " + i.location).toLowerCase().includes(q);
@@ -504,7 +521,7 @@ const COLS = [
   { k: "title", l: "Listing" },
   { k: "condition", l: "Condition" },
   { k: "total", l: "Total", num: true },
-  { k: "baseline", l: "Market avg", num: true },
+  { k: "baseline", l: "Market price", num: true },
   { k: "discount_pct", l: "Under market", num: true },
   { k: "seller_score", l: "Seller", num: true },
   { k: "first_seen", l: "Seen" },
@@ -536,14 +553,80 @@ function flagBadges(flags) {
   }).join("");
 }
 
-// Under the market average: the low and high of the sample it came from.
+// Under the market price: the low and high of the sample it came from, then
+// what it was compared with - its own model, or the whole watch.
 function marketRange(r) {
   if (!r.baseline || !r.market_max) return "";
-  const tip = "Average of " + (r.market_n || "the") + " comparable listings"
-    + (r.market_src ? " (" + r.market_src + ")" : "")
+  const own = r.market_kind === "model";
+  const tip = (own ? "Average asking price of " + (r.market_n || "the") + " live eBay Buy It Now listings of this model"
+                   : "Average of " + (r.market_n || "the") + " comparable listings for the whole watch"
+                     + (r.market_src ? " (" + r.market_src + ")" : ""))
     + ". Low and high are the cheapest and dearest of them, once far-off prices and the top and bottom tenth are left out.";
   return `<div class="meta" title="${esc(tip)}" style="white-space:nowrap">${fmt0(r.market_min)} – ${fmt0(r.market_max)}</div>`;
 }
+
+function shortDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+// What the row was compared with. The model name opens eBay's own page of what
+// it has actually sold for - the one thing the app cannot fetch for itself.
+function marketBasis(r, idx) {
+  const label = r.model_label || "";
+  const link = (text, tip) => r.sold_url
+    ? `<a class="model" data-sold="${idx}" href="${esc(r.sold_url)}" target="_blank" rel="noopener" title="${esc(tip)}">${esc(text)} ↗</a>`
+    : `<span title="${esc(tip)}">${esc(text)}</span>`;
+  let out = "";
+  if (r.market_kind === "model") {
+    out = link(label, "Priced against live eBay listings of this model. Click for what it has actually sold for on eBay.");
+  } else if (r.baseline) {
+    out = `<span title="No like-for-like price for this exact model yet, so this is the average for everything the watch covers.">whole watch</span>`;
+    if (label && r.sold_url) out += " · " + link("sold", "What " + label + " has actually sold for on eBay.");
+  } else if (label && r.sold_url) {
+    out = link("sold prices", "What " + label + " has actually sold for on eBay.");
+  }
+  const pts = (DATA.model_history || {})[r.model_ref] || [];
+  let spark = "";
+  if (r.market_kind === "model" && pts.length > 1) {
+    const vals = pts.map(p => p.avg), lo = Math.min(...vals), hi = Math.max(...vals);
+    const w = 78, h = 20, span = (hi - lo) || 1;
+    const d = pts.map((p, i) => (i ? "L" : "M") + (2 + i / (pts.length - 1) * (w - 4)).toFixed(1) + " "
+      + (h - 3 - (p.avg - lo) / span * (h - 6)).toFixed(1)).join(" ");
+    const tip = label + " market price since " + shortDate(pts[0].ts) + ": low " + fmt0(lo) + ", high " + fmt0(hi)
+      + ", " + fmt0(vals[vals.length - 1]) + " now (" + pts.length + " samples)";
+    spark = `<svg class="mini" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(tip)}">
+      <title>${esc(tip)}</title><path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.5"
+      stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  }
+  return (out ? `<div class="meta" style="white-space:nowrap">${out}</div>` : "") + spark;
+}
+
+// Under the total: what this listing's own price has done, and the cheapest
+// the same model has been seen at before.
+function priceStory(r) {
+  let out = "";
+  const pts = r.price_points || [];
+  if (pts.length > 1) {
+    const first = pts[0].total, diff = r.total - first;
+    if (Math.abs(diff) >= 0.01) {
+      const tip = pts.map(p => fmt(p.total) + " on " + shortDate(p.ts)).join(", then ");
+      out += `<div class="meta ${diff < 0 ? "drop" : "rise"}" title="${esc(tip)}" style="white-space:nowrap">${
+        diff < 0 ? "↓" : "↑"} ${fmt0(Math.abs(diff))} since ${shortDate(pts[0].ts)}</div>`;
+    }
+  }
+  const s = r.seen;
+  if (s && s.n) {
+    const tip = s.n + " other listing" + (s.n === 1 ? "" : "s") + " of " + (r.model_label || "this model")
+      + " recorded by this app under this watch. Cheapest: " + fmt(s.low) + " on " + shortDate(s.low_ts)
+      + " (" + s.low_src + ").";
+    out += `<div class="meta" title="${esc(tip)}" style="white-space:nowrap">lowest ${fmt0(s.low)}, ${shortDate(s.low_ts)}</div>`;
+  }
+  return out;
+}
+
+const lowestSeen = r => r.seen && r.seen.n >= 3 && r.total < r.seen.low
+  ? `<span class="flag good" title="Cheaper than the ${r.seen.n} other listings of this model this app has recorded">lowest seen</span>` : "";
 
 function table() {
   const rows = visibleRows(), host = $("tableHost");
@@ -566,11 +649,11 @@ function table() {
       ? `<div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
          <span class="bar-label">${Math.round(r.discount_pct)}%</span></div>`
       : `<span class="meta">no market price</span>`;
-    const src = (r.source || "eBay");
+    const src = (r.source || "eBay Buy It Now");
     return `<tr>
       <td>${img}</td>
       <td><a class="title" data-i="${idx}" href="${esc(/^https?:\/\//i.test(r.url || "") ? r.url : "#")}" target="_blank"
-             rel="noopener" title="${esc(r.url)}">${esc(r.title)}</a>${flagBadges(r.flags)}
+             rel="noopener" title="${esc(r.url)}">${esc(r.title)}</a>${flagBadges(r.flags)}${lowestSeen(r)}
         <div class="meta"><span class="src ${src.toLowerCase().replace(/[^a-z0-9]/g, "")}">${esc(src)}${
           r.bid_count ? " · " + r.bid_count + (r.bid_count === 1 ? " bid" : " bids") : ""}${
           r.ends ? " · ends " + endsIn(r.ends) : ""}</span>${esc(r.grp || "Other")} ›
@@ -578,8 +661,8 @@ function table() {
           : (r.shipping ? " · +" + fmt(r.shipping) + " postage" : "")}</div></td>
       <td>${esc(r.condition)}<div class="meta">${qualityChip(r)}</div>${
         r.specs ? `<div class="meta spec" title="Specs as stated by the listing">${esc(r.specs)}</div>` : ""}</td>
-      <td class="num">${fmt(r.total)}</td>
-      <td class="num">${r.baseline ? fmt(r.baseline) : "–"}${marketRange(r)}</td>
+      <td class="num">${fmt(r.total)}${priceStory(r)}</td>
+      <td class="num">${r.baseline ? fmt(r.baseline) : "–"}${marketRange(r)}${marketBasis(r, idx)}</td>
       <td>${disc}</td>
       <td class="num">${r.seller_score || 0}<div class="meta">${r.seller_pct || 0}%</div></td>
       <td>${since(r.first_seen)}</td></tr>`;
@@ -591,6 +674,10 @@ function table() {
     if (k === "image") return;
     if (sortKey === k) sortDir *= -1; else { sortKey = k; sortDir = -1; }
     table();
+  });
+  host.querySelectorAll("[data-sold]").forEach(el => el.onclick = (ev) => {
+    const row = rows[Number(el.dataset.sold)];
+    if (row && typeof STATIC_DATA === "undefined") { ev.preventDefault(); openExternal(row.sold_url); }
   });
   host.querySelectorAll("[data-i]").forEach(el => el.onclick = (ev) => {
     const row = rows[Number(el.dataset.i)];
@@ -625,6 +712,11 @@ function charts() {
     keys = keys.filter(k => inGroup.has(k));
   }
   if (activeWatch !== "all") keys = keys.filter(k => k === activeWatch);
+  if (activeTab === "feeds") {
+    // only the watches that have a post showing
+    const shown = new Set(DATA.items.filter(isFeed).map(i => i.watch));
+    keys = keys.filter(k => shown.has(k));
+  }
   if (!keys.length) { host.innerHTML = ""; return; }
   host.innerHTML = keys.map(k => {
     const pts = DATA.history[k], last = pts[pts.length - 1], first = pts[0];
@@ -841,7 +933,7 @@ function fillSettings() {
   $("marketToggles").innerHTML = [
     { k: "ebay", n: "eBay UK", d: s.has_keys === false
         ? "Live Buy It Now listings — the biggest sample by far. Not counted yet: no API keys saved."
-        : "Live Buy It Now listings — the biggest sample by far. One API call per watch each time prices are refreshed." },
+        : "Live Buy It Now listings — the biggest sample by far. One API call per watch each time prices are refreshed. With keys saved, the best-looking finds are also priced against live listings of their own model (up to 40 lookups a scan)." },
     { k: "cex", n: "CeX", d: "CeX's sell price for every matching box, in stock or not. Tested and warrantied, so it sits above private sales." },
     { k: "backmarket", n: "Back Market", d: "Refurbished prices with a warranty. Not answering the app at the moment." },
     { k: "musicmagpie", n: "musicMagpie", d: "Refurbished prices, cheapest in-stock grade per model. Not answering the app at the moment." },
@@ -897,7 +989,6 @@ function showTab() {
   if (activeTab === "feeds") { $("panel-deals").hidden = false; tiles(); chips(); table(); charts(); }
   if (activeTab === "deals") { tiles(); chips(); table(); charts(); }
   $("feedNote").hidden = activeTab !== "feeds";
-  $("charts").hidden = activeTab === "feeds";
   if (activeTab === "watches") watchList();
   if (activeTab === "settings") fillSettings();
 }
@@ -999,7 +1090,8 @@ document.addEventListener("keydown", e => {
     e.preventDefault(); toggleTheme();
   }
 });
-document.querySelectorAll(".tab").forEach(t => t.onclick = () => { activeTab = t.dataset.tab; showTab(); });
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  activeTab = t.dataset.tab; activeGroup = "all"; activeWatch = "all"; activeSource = "all"; showTab(); });
 $("q").oninput = table;
 $("wq").oninput = watchList;
 $("watchSel").onchange = e => { activeWatch = e.target.value; table(); charts(); };

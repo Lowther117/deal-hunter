@@ -390,8 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                     filters = [f"buyingOptions:{{{opt}}}", "price:[1..5000]",
                                "priceCurrency:GBP", "itemLocationCountry:GB"]
                     if which == "ebay_refurbished":
-                        filters.append("conditions:{"
-                                       + "|".join(sorted(core.REFURB_CONDITIONS)) + "}")
+                        filters.append(core.condition_filter(sorted(core.REFURB_CONDITIONS)))
                     found = client.search("macbook", filters, limit=3)
                     detail = f"Connected - keys work, {len(found)} test results."
                     core.log(f"eBay test: {detail}")
@@ -473,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
             conn = core.open_db()
             try:
                 conn.execute("DELETE FROM items")
+                from . import pricing
+                pricing.clear(conn)
                 # demo market rows too - real ones are kept for the chart
                 conn.execute("DELETE FROM baselines WHERE sources LIKE ?",
                              (core.DEMO_MARKET_TAG + "%",))

@@ -63,6 +63,7 @@ hiddenimports = [
     "dealhunter.paths",
     "dealhunter.server",
     "dealhunter.sources",
+    "dealhunter.pricing",
     "dealhunter.theme",
     "dealhunter.ui",
     "webview",

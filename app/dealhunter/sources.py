@@ -727,6 +727,14 @@ HUKD_FEEDS = ["https://www.hotukdeals.com/rss/new", "https://www.hotukdeals.com/
               "https://www.hotukdeals.com/rss/tag/amazon-warehouse"]
 
 
+# Merchants a HotUKDeals post can name that do not sell from the UK: the
+# other Amazons, and the marketplaces that ship from China.
+NOT_UK_MERCHANT_RE = re.compile(
+    r"\b(?:germany|deutschland|france|spain|italy|netherlands|poland|belgium|ireland|usa|"
+    r"us|japan|china|aliexpress|temu|banggood|geekbuying|gearbest|shein|wish|tomtop|"
+    r"dhgate|cafago|miravia|tiktok)\b|\.(?:de|fr|es|it|nl|pl|com\.be|ie|co\.jp)\b", re.I)
+
+
 def fetch_hotukdeals(cfg: dict) -> list[dict]:
     """HotUKDeals' RSS. Each item's description opens with '<strong>£price -
     merchant</strong>' and a thumbnail, which is all that's needed. Extra
@@ -745,6 +753,8 @@ def fetch_hotukdeals(cfg: dict) -> list[dict]:
         for item in root.iter("item"):
             link = (item.findtext("link") or "").strip()
             title = html.unescape(item.findtext("title") or "").strip()
+            # the feed puts the post's "temperature" in front: "154° - Dewalt..."
+            title = re.sub(r"^-?\d+\s*°\s*-\s*", "", title)
             if not link or not title:
                 continue
             m = re.search(r"-(\d+)/?$", link)
@@ -766,6 +776,10 @@ def fetch_hotukdeals(cfg: dict) -> list[dict]:
                 location=f"HotUKDeals - {merchant}" if merchant else "HotUKDeals",
                 why="a community-posted deal on a new item; the price is what the poster saw",
                 categories=item.findtext("category") or "")
+            if NOT_UK_MERCHANT_RE.search(merchant):
+                # "Amazon Germany", "AliExpress": the title can look entirely
+                # British, so the UK-only rule is told here. uk_ok() drops it.
+                rec["country"] = "XX"
             out.append(rec)
         time.sleep(0.3)
     return out

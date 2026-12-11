@@ -123,6 +123,19 @@ DEFAULT_CONFIG = {
         "sticker", "decal", "skin", "replica", "dummy", "model only", "prop",
         "faulty spares", "job lot",
     ],
+    # Accessories made *for* the thing, which share its name: "Transparent
+    # case for MacBook", "charger for ThinkPad T480". Kept apart from
+    # global_exclude_terms because that list is saved in config.json, so an
+    # addition to it never reaches an existing install; these always apply.
+    "accessory_terms": [
+        "case for", "cover for", "sleeve for", "bag for", "skin for", "shell for",
+        "protector for", "screen protector", "tempered glass", "keyboard cover",
+        "charger for", "adapter for", "adaptor for", "cable for", "lead for",
+        "battery for", "replacement for", "compatible with", "compatible for",
+        "strap for", "band for", "mount for", "holder for", "stand for", "dock for",
+        "remote for", "parts for", "spare for", "filter for", "lens cap", "lens hood",
+        "ear tips", "eartips", "stickers for",
+    ],
     "working_terms": [
         "fully working", "full working order", "in working order", "works perfectly",
         "works great", "works well", "working order", "tested working", "fully tested",
@@ -189,6 +202,18 @@ DEFAULT_CONFIG = {
     },
     # Fewest comparable listings a market price is trusted on.
     "market_min_sample": 5,
+    # Like-for-like pricing (pricing.py): the best-looking finds are priced
+    # against live eBay listings of their own model rather than the average
+    # for the whole watch. Each lookup is one eBay call out of the same daily
+    # allowance, so there is a cap per scan, and a sample is reused for
+    # model_price_max_age_hours. Needs eBay API keys; without them every find
+    # is scored against the watch's average, as before 2.9.
+    "model_pricing": True,
+    "model_lookups_per_scan": 40,
+    "model_price_max_age_hours": 48,
+    # A feed post is only shown when it is at least this far under its market
+    # price. Posts with no market price to judge by are not shown.
+    "feed_min_discount_pct": 10,
     "sites": {
         "ebay": True,
         "ebay_refurbished": True,
@@ -586,8 +611,11 @@ class EbayClient:
 
     # -- search ----------------------------------------------------------- #
     def search(self, query: str, filters: list[str], limit: int = 100,
-               sort: str | None = None, category_ids: list[str] | None = None) -> list[dict]:
-        """Return a list of itemSummaries. Pages automatically up to `limit`."""
+               sort: str | None = None, category_ids: list[str] | None = None,
+               epid: str = "") -> list[dict]:
+        """Return a list of itemSummaries. Pages automatically up to `limit`.
+        With `epid` (eBay's catalogue id for one product) the search is for
+        listings of that product; eBay does not allow keywords alongside it."""
         collected: list[dict] = []
         offset = 0
         page_size = min(200, limit)
@@ -595,15 +623,18 @@ class EbayClient:
 
         while len(collected) < limit:
             params = {
-                "q": query,
                 "limit": str(min(page_size, limit - len(collected))),
                 "offset": str(offset),
             }
+            if epid:
+                params["epid"] = str(epid)
+            else:
+                params["q"] = query
             if filters:
                 params["filter"] = ",".join(filters)
             if sort:
                 params["sort"] = sort
-            if category_ids:
+            if category_ids and not epid:
                 params["category_ids"] = ",".join(category_ids)
 
             url = f"{EBAY_BROWSE_URL}?{urllib.parse.urlencode(params)}"
@@ -713,6 +744,7 @@ def normalise(item: dict, *, use_bid: bool = False) -> dict:
         "is_auction": is_auction,
         "ends": item.get("itemEndDate", "") or "",
         "item_id": item.get("itemId", ""),
+        "epid": str(item.get("epid") or ""),
         "title": (item.get("title") or "").strip(),
         "price": price,
         "shipping": shipping,
@@ -739,6 +771,11 @@ def _word_re(term: str, suffix: str = "") -> re.Pattern:
     exclude/working/import term against every listing, so going through
     re's own cache lookup each time was the bulk of the filtering cost."""
     return re.compile(r"(?<![a-z0-9])" + re.escape(term) + suffix + r"(?![a-z0-9])")
+
+
+def global_excludes(cfg: dict) -> list[str]:
+    """The words that rule a listing out whatever the watch."""
+    return list(cfg["global_exclude_terms"]) + list(cfg.get("accessory_terms") or [])
 
 
 def title_blocked(title: str, excludes: list[str]) -> str | None:
@@ -1108,13 +1145,44 @@ def quality_allows(verdict: str, mode: str) -> bool:
     return verdict in ("working", "unsure")  # balanced
 
 
+# eBay's search filter for condition. Its `conditions` filter only knows NEW,
+# USED and UNSPECIFIED; anything else in it (SELLER_REFURBISHED, the graded
+# refurbished names) is not a value it accepts, and until 2.9 that is what
+# every watch sent - so the filter did nothing, searches came back full of
+# brand-new accessories, and almost none of it survived the checks. The
+# numbered `conditionIds` filter covers every condition, so that is what goes.
+CONDITION_IDS = {
+    "NEW": (1000, 1500),                    # new; new other / open box
+    "OPEN_BOX": (1500,),
+    "CERTIFIED_REFURBISHED": (2000,),
+    "EXCELLENT_REFURBISHED": (2010,),
+    "VERY_GOOD_REFURBISHED": (2020,),
+    "GOOD_REFURBISHED": (2030,),
+    "SELLER_REFURBISHED": (2500,),
+    "LIKE_NEW": (2750,),
+    "USED": (3000, 4000, 5000, 6000),       # used; very good; good; acceptable
+    "UNSPECIFIED": (),
+}
+
+
+def condition_filter(conditions) -> str:
+    """The `conditionIds:{...}` filter for a watch's condition names, or ""
+    when there are none (or none that are known) - no filter at all."""
+    ids: list[int] = []
+    for name in conditions or []:
+        text = str(name).strip().upper()
+        found = CONDITION_IDS.get(text) or ((int(text),) if text.isdigit() else ())
+        ids.extend(i for i in found if i not in ids)
+    return "conditionIds:{" + "|".join(str(i) for i in sorted(ids)) + "}" if ids else ""
+
+
 def build_filters(watch: dict, cfg: dict, *, for_baseline: bool) -> list[str]:
     currency = cfg["currency"]
     filters = ["buyingOptions:{FIXED_PRICE}"]
 
-    conditions = watch.get("conditions") or []
-    if conditions:
-        filters.append("conditions:{" + "|".join(conditions) + "}")
+    cond = condition_filter(watch.get("conditions"))
+    if cond:
+        filters.append(cond)
 
     # eBay wants an explicit two-sided range, so always give it one.
     if for_baseline:
@@ -1198,7 +1266,11 @@ CREATE TABLE IF NOT EXISTS items (
     ends          TEXT,
     quality       TEXT,
     quality_why   TEXT,
-    specs         TEXT
+    specs         TEXT,
+    market_kind   TEXT,
+    model_key     TEXT,
+    model_label   TEXT,
+    model_ref     TEXT
 );
 CREATE TABLE IF NOT EXISTS baselines (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1245,6 +1317,15 @@ MIGRATIONS = {
         ("market_max", "REAL"),
         ("market_n", "INTEGER"),
         ("market_src", "TEXT"),
+        # 2.9: which market price the row was scored against ("model" for the
+        # like-for-like price of its own model, empty for the watch's
+        # average), and the model read off its title. model_key has no
+        # default on purpose: NULL marks a row from before 2.9 that
+        # pricing.backfill_model_keys() has not read yet.
+        ("market_kind", "TEXT"),
+        ("model_key", "TEXT"),
+        ("model_label", "TEXT"),
+        ("model_ref", "TEXT"),
     ],
     # 2.6: the market price became an average with its low and high, pooled
     # from several sources. Rows written before that have no `mean` and are
@@ -1275,6 +1356,11 @@ def open_db() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
     migrate(conn)
+    conn.execute("UPDATE items SET source=? WHERE source='eBay'", (EBAY_BIN,))
+    conn.commit()
+    from . import pricing
+    conn.executescript(pricing.SCHEMA)
+    pricing.backfill_model_keys(conn)
     return conn
 
 
@@ -1330,10 +1416,15 @@ def upsert_item(conn, rec: dict) -> bool | None:
     """Insert or update. Returns True if this is a brand-new hit, False if an
     existing row was updated, and None if the row was left alone because
     another watch already holds the listing."""
+    from . import pricing
     existing = conn.execute(
-        "SELECT item_id, total, watch, is_live FROM items WHERE item_id=?", (rec["item_id"],)
+        "SELECT item_id, total, watch, is_live, first_seen FROM items WHERE item_id=?",
+        (rec["item_id"],)
     ).fetchone()
     ts = now_utc()
+    key = pricing.model_key(rec.get("title", "")) or {}
+    model = (rec.get("market_kind", ""), key.get("core", ""),
+             rec.get("model_label") or key.get("label", ""), rec.get("model_ref", ""))
     if existing and existing["is_live"] and existing["watch"] and existing["watch"] != rec["watch"]:
         # Another watch already holds this listing. Leave its row alone:
         # writing this watch's market price over it is how a strap filed under
@@ -1345,7 +1436,8 @@ def upsert_item(conn, rec: dict) -> bool | None:
                seller_pct=?, seller_score=?, baseline=?, discount_pct=?, last_seen=?,
                is_live=1, flags=?, quality=?, quality_why=?, url=?, image=?,
                bid_count=?, ends=?, specs=?, market_min=?, market_max=?, market_n=?,
-               market_src=?, watch=?, grp=?, source=? WHERE item_id=?""",
+               market_src=?, watch=?, grp=?, source=?, market_kind=?, model_key=?,
+               model_label=?, model_ref=? WHERE item_id=?""",
             (rec["title"], rec["price"], rec["shipping"], rec["total"], rec["condition"],
              rec["seller_pct"], rec["seller_score"], rec["baseline"], rec["discount_pct"],
              ts, rec["flags"], rec.get("quality", ""), rec.get("quality_why", ""),
@@ -1353,9 +1445,11 @@ def upsert_item(conn, rec: dict) -> bool | None:
              rec.get("ends", ""), specs_summary(rec.get("specs") or {}),
              rec.get("market_min") or 0.0, rec.get("market_max") or 0.0,
              int(rec.get("market_n") or 0), rec.get("market_src", ""),
-             rec["watch"], rec.get("group", "Other"), rec.get("source", "eBay"),
-             rec["item_id"]),
+             rec["watch"], rec.get("group", "Other"), rec.get("source", EBAY_BIN),
+             *model, rec["item_id"]),
         )
+        pricing.note_price(conn, rec["item_id"], rec["total"], was=existing["total"],
+                           first_seen=existing["first_seen"] or "", ts=ts)
         return False
 
     conn.execute(
@@ -1363,10 +1457,11 @@ def upsert_item(conn, rec: dict) -> bool | None:
            shipping, total, currency, free_shipping, condition, url, image,
            seller_name, seller_pct, seller_score, location, baseline, discount_pct,
            first_seen, last_seen, is_live, flags, quality, quality_why,
-           bid_count, ends, specs, market_min, market_max, market_n, market_src)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)""",
+           bid_count, ends, specs, market_min, market_max, market_n, market_src,
+           market_kind, model_key, model_label, model_ref)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (rec["item_id"], rec["watch"], rec.get("group", "Other"),
-         rec.get("source", "eBay"), rec.get("country", "GB"), rec["title"], rec["price"], rec["shipping"],
+         rec.get("source", EBAY_BIN), rec.get("country", "GB"), rec["title"], rec["price"], rec["shipping"],
          rec["total"], rec["currency"], int(rec["free_shipping"]), rec["condition"],
          rec["url"], rec["image"], rec["seller_name"], rec["seller_pct"],
          rec["seller_score"], rec["location"], rec["baseline"], rec["discount_pct"],
@@ -1374,8 +1469,9 @@ def upsert_item(conn, rec: dict) -> bool | None:
          int(rec.get("bid_count") or 0), rec.get("ends", ""),
          specs_summary(rec.get("specs") or {}),
          rec.get("market_min") or 0.0, rec.get("market_max") or 0.0,
-         int(rec.get("market_n") or 0), rec.get("market_src", "")),
+         int(rec.get("market_n") or 0), rec.get("market_src", ""), *model),
     )
+    pricing.note_price(conn, rec["item_id"], rec["total"], ts=ts)
     return True
 
 
@@ -1599,7 +1695,7 @@ def compute_baseline(client, conn, watch, cfg, excludes) -> float | None:
     return market["avg"] if market else None
 
 
-def scan_watch(client, conn, watch, cfg, baseline) -> tuple[int, int]:
+def scan_watch(client, conn, watch, cfg, baseline, pricer=None) -> tuple[int, int]:
     """eBay Buy It Now - the main source."""
     filters = build_filters(watch, cfg, for_baseline=False)
     try:
@@ -1617,9 +1713,13 @@ def scan_watch(client, conn, watch, cfg, baseline) -> tuple[int, int]:
         return 0, 0
 
     records = [normalise(item) for item in raw]
-    kept, new_hits = process_records(conn, watch, cfg, records, baseline, "eBay")
+    kept, new_hits = process_records(conn, watch, cfg, records, baseline, EBAY_BIN, pricer=pricer)
     return kept, new_hits
 
+
+# What the Buy It Now source is called on a row. It was plain "eBay" until
+# 2.9, which read as "all of eBay" beside "eBay auction" and "eBay refurb".
+EBAY_BIN = "eBay Buy It Now"
 
 REFURB_CONDITIONS = {
     "CERTIFIED_REFURBISHED",    # 2000 - refurbished by the manufacturer
@@ -1629,7 +1729,7 @@ REFURB_CONDITIONS = {
 }
 
 
-def scan_watch_refurbished(client, conn, watch, cfg, baseline) -> tuple[int, int]:
+def scan_watch_refurbished(client, conn, watch, cfg, baseline, pricer=None) -> tuple[int, int]:
     """
     eBay's own Refurbished programme - the reputable end of the site.
 
@@ -1669,10 +1769,10 @@ def scan_watch_refurbished(client, conn, watch, cfg, baseline) -> tuple[int, int
 
     if not records:
         return 0, 0
-    return process_records(conn, relaxed, cfg, records, baseline, "eBay refurb")
+    return process_records(conn, relaxed, cfg, records, baseline, "eBay refurb", pricer=pricer)
 
 
-def scan_watch_auctions(client, conn, watch, cfg, baseline) -> tuple[int, int]:
+def scan_watch_auctions(client, conn, watch, cfg, baseline, pricer=None) -> tuple[int, int]:
     """
     The same hunt, but on auctions about to end.
 
@@ -1685,9 +1785,9 @@ def scan_watch_auctions(client, conn, watch, cfg, baseline) -> tuple[int, int]:
     hours = int(cfg.get("auction_ending_within_hours", 12) or 12)
 
     filters = ["buyingOptions:{AUCTION}"]
-    conditions = watch.get("conditions") or []
-    if conditions:
-        filters.append("conditions:{" + "|".join(conditions) + "}")
+    cond = condition_filter(watch.get("conditions"))
+    if cond:
+        filters.append(cond)
     floor = watch.get("min_price", 1)
     cap = watch.get("max_price") or 100000
     filters.append(f"price:[{floor}..{cap}]")
@@ -1727,7 +1827,7 @@ def scan_watch_auctions(client, conn, watch, cfg, baseline) -> tuple[int, int]:
     if not records:
         log(f"  [eBay auction] nothing ending in the next {hours}h")
         return 0, 0
-    return process_records(conn, watch, cfg, records, baseline, "eBay auction")
+    return process_records(conn, watch, cfg, records, baseline, "eBay auction", pricer=pricer)
 
 
 # --------------------------------------------------------------------------- #
@@ -1890,7 +1990,7 @@ def normalise_cex(hit: dict, cfg: dict) -> dict:
     }
 
 
-def scan_watch_cex(client: CexClient, conn, watch, cfg, baseline) -> tuple[int, int]:
+def scan_watch_cex(client: CexClient, conn, watch, cfg, baseline, pricer=None) -> tuple[int, int]:
     """
     The same hunt on CeX's online stock.
 
@@ -1925,10 +2025,16 @@ def scan_watch_cex(client: CexClient, conn, watch, cfg, baseline) -> tuple[int, 
     if not records:
         log("  [CeX] nothing in stock online for this watch")
         return 0, 0
-    return process_records(conn, relaxed, cfg, records, baseline, "CeX")
+    return process_records(conn, relaxed, cfg, records, baseline, "CeX", pricer=pricer)
 
 
-def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, int]:
+# Fresh eBay lookups one batch (one source of one watch) may spend on
+# like-for-like prices, so a single busy watch cannot use the scan's whole cap.
+MODEL_LOOKUPS_PER_BATCH = 5
+
+
+def process_records(conn, watch, cfg, records, baseline, source, *, pricer=None,
+                    feed=False) -> tuple[int, int]:
     """
     Filter, judge and store a batch of listings from any site.
 
@@ -1936,9 +2042,15 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
     gates, the seller checks and the market scoring are the same whether the
     listing came from eBay's Buy It Now, Refurbished or auction listings,
     or from anywhere else added later.
+
+    pricer - a pricing.ModelPricer, or None. With one, a listing is scored
+             against live listings of its own model where that can be found,
+             and against the watch's average otherwise.
+    feed   - a deal feed: a post with no market price to judge it by is
+             dropped rather than shown with no discount figure.
     """
     name = watch["name"]
-    excludes = list(cfg["global_exclude_terms"]) + list(watch.get("exclude_terms") or [])
+    excludes = global_excludes(cfg) + list(watch.get("exclude_terms") or [])
     required = watch.get("require_terms") or []
     min_disc = watch.get("min_discount_pct", 0)
     min_pct = watch.get("min_seller_feedback_pct", cfg["min_seller_feedback_pct"])
@@ -1947,8 +2059,8 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
     cap = watch.get("max_price")
     # `baseline` is the market price: the dict compute_market() returns, a bare
     # average (older callers), or nothing when there were too few comparables.
-    market = baseline if isinstance(baseline, dict) else ({"avg": baseline} if baseline else {})
-    baseline = market.get("avg") or 0.0
+    watch_market = baseline if isinstance(baseline, dict) else ({"avg": baseline} if baseline else {})
+    watch_avg = watch_market.get("avg") or 0.0
 
     from_ebay = source.startswith("eBay")
     new_hits = 0
@@ -1959,6 +2071,10 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
     off_query = 0
     not_same = 0
     held_elsewhere = 0
+    unpriced = 0
+    by_model = 0
+    kept_ids = set()
+    candidates = []
     for rec in records:
         if not rec.get("item_id"):
             continue
@@ -2002,20 +2118,41 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
                 continue
             if rec["seller_score"] < min_score:
                 continue
+        candidates.append((rec, verdict, why, spec_unclear, trusted))
+
+    # The finds that look best against the watch's average go first: they are
+    # the ones worth an eBay call to check against their own model, and the
+    # ones the average is most likely to be flattering.
+    candidates.sort(key=lambda c: c[0]["total"] / watch_avg if watch_avg else c[0]["total"])
+    fetches_left = MODEL_LOOKUPS_PER_BATCH
+
+    for rec, verdict, why, spec_unclear, trusted in candidates:
+        market, kind = watch_market, ""
+        if pricer is not None:
+            before = pricer.lookups
+            own = pricer.price(rec, watch, excludes, may_fetch=feed or fetches_left > 0)
+            fetches_left -= pricer.lookups - before
+            if own:
+                market, kind = own, "model"
+                by_model += 1
+        avg = market.get("avg") or 0.0
 
         discount = None
-        if baseline:
+        if avg:
             # The same rule the market sample uses: under a quarter of the
             # going rate is a different thing (a strap, a case, a cable), not
             # a 90%-off bargain. A shop with fixed, tested stock never prices
             # the real item there. eBay keeps its "check carefully" flag
             # instead, because a private seller occasionally does.
-            if not from_ebay and rec["total"] < baseline * MARKET_FAR_LOW:
+            if not from_ebay and rec["total"] < avg * MARKET_FAR_LOW:
                 not_same += 1
                 continue
-            discount = round((1 - rec["total"] / baseline) * 100, 1)
+            discount = round((1 - rec["total"] / avg) * 100, 1)
             if min_disc and discount < min_disc:
                 continue
+        elif feed:
+            unpriced += 1
+            continue
 
         flags = []
         if discount is not None and discount >= 90:
@@ -2033,11 +2170,14 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
             watch=name,
             group=watch.get("group", "Other"),
             source=source,
-            baseline=baseline or 0.0,
+            baseline=avg or 0.0,
             market_min=market.get("lo") or 0.0,
             market_max=market.get("hi") or 0.0,
             market_n=market.get("n") or 0,
             market_src=market.get("sources") or "",
+            market_kind=kind,
+            model_label=market.get("label", "") if kind else "",
+            model_ref=market.get("ref", "") if kind else "",
             discount_pct=discount if discount is not None else 0.0,
             flags="|".join(flags),
             quality=verdict,
@@ -2048,19 +2188,36 @@ def process_records(conn, watch, cfg, records, baseline, source) -> tuple[int, i
             held_elsewhere += 1         # another watch already has this listing
             continue
         kept += 1
+        kept_ids.add(rec["item_id"])
         if saved:
             new_hits += 1
-            disc_txt = f"{discount:.0f}% under market" if discount is not None else "no market price"
+            against = f"under {market.get('label')}" if kind else "under market"
+            disc_txt = f"{discount:.0f}% {against}" if discount is not None else "no market price"
             log(f"  NEW  {cfg['currency']} {rec['total']:>8.2f}  ({disc_txt}, {verdict}, {source})  {rec['title'][:58]}")
 
+    # A listing seen again that no longer qualifies (its price went up, or it
+    # turned out to be ordinary for its model) comes off the table now, rather
+    # than sitting there with its old figures until it expires.
+    stale = [(r["item_id"], name) for r in records
+             if r.get("item_id") and r["item_id"] not in kept_ids]
+    retired = 0
+    for chunk in (stale[i:i + 400] for i in range(0, len(stale), 400)):
+        retired += conn.executemany(
+            "UPDATE items SET is_live=0 WHERE item_id=? AND watch=? AND is_live=1", chunk).rowcount
     conn.commit()
     extra = ""
+    if retired > 0:
+        extra += f" | {retired} no longer a deal, taken off"
     if off_query:
         extra += f" | {off_query} not what was searched for"
     if not_same:
         extra += f" | {not_same} priced too far under market to be the item"
+    if unpriced:
+        extra += f" | {unpriced} with no market price to judge by"
     if held_elsewhere:
         extra += f" | {held_elsewhere} already shown under another watch"
+    if by_model:
+        extra += f" | {by_model} priced against their own model"
     log(f"  [{source}] {kept} kept | {rejected} rejected on condition | "
         f"{off_spec} off-spec | {non_uk} non-UK{extra} | {new_hits} new")
     return kept, new_hits
@@ -2112,7 +2269,10 @@ DEMO_TITLES = [
 
 
 def run_demo(conn, cfg) -> tuple[int, int]:
+    from . import pricing
     rng = random.Random(20260814)
+    now = datetime.now(timezone.utc)
+    conn.execute("DELETE FROM model_prices WHERE ref LIKE ?", (pricing.DEMO_REF + "%",))
     watches = sorted({w for _, w, _, _, _ in DEMO_TITLES})
     for i, (group, watch, title, price, market) in enumerate(DEMO_TITLES):
         shipping = rng.choice([0.0, 0.0, 4.95, 8.50])
@@ -2123,7 +2283,7 @@ def run_demo(conn, cfg) -> tuple[int, int]:
             "watch": watch,
             "group": group,
             "source": ("eBay refurb" if i in (6, 11)
-                       else "eBay auction" if i in (2, 8) else "eBay"),
+                       else "eBay auction" if i in (2, 8) else EBAY_BIN),
             "bid_count": 3 if i in (2, 8) else 0,
             "ends": ((datetime.now(timezone.utc)
                       + timedelta(hours=5 if i == 2 else 2)).isoformat(timespec="seconds")
@@ -2158,10 +2318,31 @@ def run_demo(conn, cfg) -> tuple[int, int]:
                            else "title says 'fully working'",
             "specs": parse_specs(title),
         }
+        # Every other row is shown priced against its own model, with a week
+        # of that model's price behind it, so the demo shows both kinds.
+        key = pricing.model_key(title)
+        if key and i % 2 == 0:
+            ref = pricing.DEMO_REF + key["core"]
+            rec.update(market_kind="model", model_label=key["label"], model_ref=ref,
+                       market_n=12 + i, market_src=f"eBay {12 + i}")
+            for day in range(8):
+                avg = round(market * (1 + rng.uniform(-0.05, 0.05)), 2) if day < 7 else market
+                conn.execute(
+                    "INSERT INTO model_prices (ref, label, ts, avg, lo, hi, n, sample) "
+                    "VALUES (?,?,?,?,?,?,?,'[]')",
+                    (ref, key["label"], (now - timedelta(days=7 - day)).isoformat(timespec="seconds"),
+                     avg, round(avg * 0.72, 2), round(avg * 1.31, 2), 12 + i))
         upsert_item(conn, rec)
+        if i in (3, 4, 9):
+            # a seller who has dropped the price since the listing was first seen
+            was = round(total * 1.12, 2)
+            conn.execute("DELETE FROM price_points WHERE item_id=?", (rec["item_id"],))
+            for days_ago, value in ((6, was), (0, total)):
+                conn.execute("INSERT INTO price_points (item_id, ts, total) VALUES (?,?,?)",
+                             (rec["item_id"],
+                              (now - timedelta(days=days_ago)).isoformat(timespec="seconds"), value))
     # One market row per day for the last eight days, tagged as demo so a real
     # scan never scores listings against these made-up numbers.
-    now = datetime.now(timezone.utc)
     for watch in watches:
         base = rng.uniform(120, 320)
         for day in range(8):
@@ -2179,6 +2360,13 @@ def run_demo(conn, cfg) -> tuple[int, int]:
 # dashboard
 # --------------------------------------------------------------------------- #
 
+def feed_min_discount(cfg: dict) -> float:
+    try:
+        return max(0.0, min(95.0, float(cfg.get("feed_min_discount_pct", 10))))
+    except (TypeError, ValueError):
+        return 10.0
+
+
 def drop_mismatched(conn, cfg) -> int:
     """
     Retire saved shop and feed listings that the current rules would not keep:
@@ -2186,12 +2374,19 @@ def drop_mismatched(conn, cfg) -> int:
     a quarter of their market average. Clears out what earlier versions let
     through without waiting a week for it to expire.
     """
+    from .sources import FEED_SOURCE_LABELS
+    feed_min = feed_min_discount(cfg)
     watches = {w.get("name"): w for w in cfg.get("watches", []) if isinstance(w, dict)}
     gone = []
     for row in conn.execute(
-        "SELECT item_id, watch, source, title, specs, total, baseline FROM items WHERE is_live=1"
+        "SELECT item_id, watch, source, title, specs, total, baseline, discount_pct "
+        "FROM items WHERE is_live=1"
     ).fetchall():
         if (row["source"] or "eBay").startswith("eBay") or str(row["item_id"]).startswith("demo-"):
+            continue
+        if row["source"] in FEED_SOURCE_LABELS and (
+                not row["baseline"] or (row["discount_pct"] or 0) < feed_min):
+            gone.append((row["item_id"],))      # 2.9: feeds show deals, not every match
             continue
         watch = watches.get(row["watch"])
         if watch is None:
@@ -2203,7 +2398,7 @@ def drop_mismatched(conn, cfg) -> int:
     if gone:
         conn.executemany("UPDATE items SET is_live=0 WHERE item_id=?", gone)
         conn.commit()
-        log(f"Retired {len(gone)} saved listing(s) that were not what their watch searches for.")
+        log(f"Retired {len(gone)} saved listing(s) the current rules would not keep.")
     return len(gone)
 
 
@@ -2270,11 +2465,16 @@ def collect_dashboard_data(conn, cfg) -> dict:
     for i in items:
         groups.setdefault(i.get("grp") or "Other", set()).add(i["watch"])
 
+    from . import pricing
+    from .sources import FEED_SOURCE_LABELS
+    model_history = pricing.dashboard_extras(conn, items, FEED_SOURCE_LABELS)
+
     return {
         "generated": now_utc(),
         "currency": cfg["currency"],
         "items": items,
         "history": history,
+        "model_history": model_history,
         "runs": runs,
         "watches": sorted({i["watch"] for i in items}),
         "groups": {g: sorted(w) for g, w in sorted(groups.items())},
@@ -2419,6 +2619,17 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
                         for k in MARKET_LABELS
                         if k not in ("ebay", "cex") and market_on.get(k) and k in extra.SOURCES}
         market_dead: set[str] = set()
+        # Like-for-like prices come from eBay, so they need the keys, whether
+        # or not eBay is switched on as somewhere to hunt.
+        from . import pricing
+        price_client = client
+        if price_client is None and cfg.get("model_pricing", True):
+            client_id, client_secret = credentials()
+            if client_id and client_secret:
+                price_client = EbayClient(client_id, client_secret, cfg["marketplace"])
+                if auto:
+                    price_client.call_cap = call_budget(cfg)
+        pricer = pricing.ModelPricer(conn, cfg, price_client)
         shops = {k: extra.SOURCES[k] for k, on in extra_on.items() if on and extra.SOURCES[k][1] == "shop"}
         feeds = {k: extra.SOURCES[k] for k, on in extra_on.items() if on and extra.SOURCES[k][1] == "feed"}
 
@@ -2459,7 +2670,7 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
                                          cfg["baseline_max_age_hours"],
                                          cfg.get("market_sources_changed", ""))
                 if baseline is None:
-                    excludes = (list(cfg["global_exclude_terms"])
+                    excludes = (global_excludes(cfg)
                                 + list(watch.get("exclude_terms") or []))
                     baseline = compute_market(conn, watch, cfg, excludes,
                                               client=market_client, cex=market_cex,
@@ -2476,17 +2687,17 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
                         cex = None
 
                 if use_ebay:
-                    kept, new = scan_watch(client, conn, watch, cfg, baseline)
+                    kept, new = scan_watch(client, conn, watch, cfg, baseline, pricer)
                     scanned += kept
                     new_hits += new
 
                 if use_refurb:
-                    kept, new = scan_watch_refurbished(client, conn, watch, cfg, baseline)
+                    kept, new = scan_watch_refurbished(client, conn, watch, cfg, baseline, pricer)
                     scanned += kept
                     new_hits += new
 
                 if use_auctions:
-                    kept, new = scan_watch_auctions(client, conn, watch, cfg, baseline)
+                    kept, new = scan_watch_auctions(client, conn, watch, cfg, baseline, pricer)
                     scanned += kept
                     new_hits += new
             except EbayError as exc:
@@ -2497,7 +2708,7 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
 
             if cex is not None:
                 try:
-                    kept, new = scan_watch_cex(cex, conn, watch, cfg, baseline)
+                    kept, new = scan_watch_cex(cex, conn, watch, cfg, baseline, pricer)
                     scanned += kept
                     new_hits += new
                 except CexError as exc:
@@ -2515,7 +2726,8 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
                         relaxed["min_discount_pct"] = max(
                             0, watch.get("min_discount_pct", 0)
                             - int(cfg.get("refurbished_discount_allowance", 15) or 0))
-                        kept, new = process_records(conn, relaxed, cfg, records, baseline, label)
+                        kept, new = process_records(conn, relaxed, cfg, records, baseline, label,
+                                                    pricer=pricer)
                         scanned += kept
                         new_hits += new
                 except extra.SourceError as exc:
@@ -2527,19 +2739,29 @@ def scan_all(cfg, conn, *, names=None, group=None, demo=False, progress=None,
             for label, per_watch in feed_hits.items():
                 hits = per_watch.get(watch["name"])
                 if hits:
-                    # A feed is a feed: show every match, and let the discount
-                    # figure speak for itself rather than gate on it. A Reddit
-                    # title rarely says "fully working", so strict watches
-                    # relax to balanced here - broken is still rejected.
-                    feed_watch = dict(watch, min_discount_pct=0)
+                    # A feed has its own, lower bar: a post is shown when it
+                    # is under its market price by feed_min_discount_pct, and
+                    # not at all when there is no market price to judge it by
+                    # (until 2.9 every match was shown, over market or not). A
+                    # Reddit title rarely says "fully working", so strict
+                    # watches relax to balanced here - broken is still rejected.
+                    feed_watch = dict(watch, min_discount_pct=feed_min_discount(cfg))
                     if feed_watch.get("quality_mode", cfg.get("quality_mode")) == "strict":
                         feed_watch["quality_mode"] = "balanced"
-                    kept, new = process_records(conn, feed_watch, cfg, hits, baseline, label)
+                    kept, new = process_records(conn, feed_watch, cfg, hits, baseline, label,
+                                                pricer=pricer, feed=True)
                     scanned += kept
                     new_hits += new
 
         if progress:
             progress(total, total, "")
+        if pricer.lookups:
+            log(f"Like-for-like prices: {pricer.lookups} model(s) looked up on eBay this scan"
+                + (" - the cap for one scan; the rest are checked on later scans."
+                   if pricer.left <= 0 else "."))
+        if price_client is not None and price_client is not client:
+            pass                                      # its calls are in CALLS already
+        pricing.prune(conn)
 
     if not demo and client is not None and names is None and group is None:
         # What a full scan really costs, for pacing the automatic ones. Eased
